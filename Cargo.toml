@@ -12,7 +12,9 @@ license = "MIT"
 [workspace.dependencies]
 sshable-native = { path = "packages/native" }
 
-rustix = { version = "1", features = ["process"] }
+# RSAuth's offline vault (ADR-002): no HTTP, database or async runtime without default features.
+rsauth = { git = "https://github.com/atb00ker/rsauth", rev = "33531769bedce92e1e54e8b51f02361a8c0cd817", default-features = false, features = ["vault-os"] }
+rustix = { version = "1", features = ["fs", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = "2.13.0"
@@ -20,6 +22,7 @@ tauri-build = { version = "2.8.0", features = [] }
 tauri-plugin-single-instance = "2.5.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+zeroize = { version = "1", features = ["derive"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -40,6 +43,13 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Argon2id at the store's cost runs many times slower unoptimised, in tests too.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 codegen-units = 1

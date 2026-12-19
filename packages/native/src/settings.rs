@@ -14,6 +14,21 @@ use crate::control::ControlPath;
 pub struct Settings {
     /// The `ControlPath` pattern of every enabled host (#12).
     pub control_path: ControlPath,
+    /// What enabled connections do while the store is locked (#14).
+    pub while_locked: WhileLocked,
+}
+
+/// What enabled connections do while the store is locked (#14). The default is the owner's
+/// open question in #14; changing it is a one-word edit here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WhileLocked {
+    /// Live control sockets stay up, nothing new connects, and a dropped connection waits for the
+    /// unlock (shown as Locked) instead of reconnecting, since reconnecting needs the secrets.
+    #[default]
+    KeepOpen,
+    /// Locking closes every control socket.
+    CloseAll,
 }
 
 impl Settings {
@@ -64,6 +79,7 @@ mod tests {
         let root = scratch("missing");
         let settings = Settings::load(&root.join("settings.json")).expect("defaults");
         assert_eq!(settings.control_path.pattern(), ControlPath::DEFAULT);
+        assert_eq!(settings.while_locked, WhileLocked::KeepOpen);
     }
 
     #[test]
@@ -72,11 +88,12 @@ mod tests {
         let path = root.join("sshable/settings.json");
         let settings = Settings {
             control_path: ControlPath::new("/run/user/1000/ssh/%C").expect("valid"),
+            while_locked: WhileLocked::CloseAll,
         };
         settings.save(&path).expect("saved");
         assert_eq!(
             fs::read_to_string(&path).expect("written"),
-            "{\n  \"controlPath\": \"/run/user/1000/ssh/%C\"\n}"
+            "{\n  \"controlPath\": \"/run/user/1000/ssh/%C\",\n  \"whileLocked\": \"closeAll\"\n}"
         );
         assert_eq!(Settings::load(&path).expect("loaded"), settings);
         fs::remove_dir_all(root).expect("cleanup");
