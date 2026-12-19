@@ -30,6 +30,14 @@ The window is a short list of hosts, not a full-screen app. Each row shows the h
 - With the socket file, `ssh` in the terminal connects without any password or prompt.
 - The socket is an OpenSSH control socket. Its path is configurable and defaults to `~/.ssh/sockets/%C` (decided by the owner, #12). A terminal `ssh` whose `ControlPath` uses the same pattern finds the live connection.
 
+## Quick Secrets
+
+- Each host can also hold extra named secrets, for example the root password when the person signs in as a normal user. They live in the same encrypted store (#26).
+- While a host is enabled and connected, a global shortcut opens a small picker of the connected hosts' secrets. Picking one copies it to the clipboard.
+- A second global shortcut copies the last picked secret to the clipboard again.
+- Both shortcuts are configurable, with defaults that do not clash with common desktop and terminal shortcuts.
+- The clipboard is cleared after a short time if it still holds the secret, the copy is marked sensitive so clipboard managers skip it where the desktop supports that, and the last picked secret is forgotten when the store locks.
+
 ## Encryption
 
 - Everything in the store is encrypted, including host names and addresses. Nothing can be read without unlocking.
@@ -48,4 +56,5 @@ Headquarter never stores SSH keys and has no SSH or shell access ([Headquarter A
 ## Open Questions
 
 - When the store locks on its own: on idle, on sleep, on screen lock, or only on demand (#14).
+- Quick secrets (#26): which hosts the picker lists, whether the shortcuts work with no host connected, the clear timeout, and how shortcuts are bound on Wayland desktops that do not let apps register global shortcuts.
 - Whether enabled connections stay up when the window is closed, for example from the tray icon, or end when the app quits (#18, #19).

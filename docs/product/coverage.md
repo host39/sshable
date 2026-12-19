@@ -15,6 +15,9 @@ Maps each requirement in [requirements.md](./requirements.md) to the issue that 
 | Control socket path, default `~/.ssh/sockets/%C`, configurable | #12 (decided by the owner) |
 | Enabled host keeps a socket alive and reconnects on drop | #17, #18 |
 | Disabled host removes its socket | #12, #17 |
+| Extra named secrets per host in the store | #26 |
+| Picker and repeat shortcuts copy a secret while a host is connected, configurable | #26 |
+| Clipboard cleared after a timeout, marked sensitive, forgotten on lock | #26, #22 |
 | Everything encrypted, secrets only in memory while unlocked | #11, #14, #22 |
 | Copy the store file to another machine | #11 (format), #20 |
 | Linux packages through GitHub releases | #21 |
