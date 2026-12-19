@@ -27,7 +27,8 @@ The window is a short list of hosts, not a full-screen app. Each row shows the h
 - Enabling a host signs in with its stored credentials, creates its socket file and shows Connected.
 - While a host stays enabled, SSHable keeps the connection alive. If it drops, SSHable reconnects on its own and shows what is happening.
 - Disabling a host closes the connection and removes its socket file.
-- With the socket file, `ssh` in the terminal connects without any password or prompt. The owner is providing an example of the socket file; its exact format and how the terminal points at it are decided from that example (#3).
+- With the socket file, `ssh` in the terminal connects without any password or prompt.
+- The socket is an OpenSSH control socket. Its path is configurable and defaults to `~/.ssh/sockets/%C` (decided by the owner, #12). A terminal `ssh` whose `ControlPath` uses the same pattern finds the live connection.
 
 ## Encryption
 
@@ -46,6 +47,5 @@ Headquarter never stores SSH keys and has no SSH or shell access ([Headquarter A
 
 ## Open Questions
 
-- The socket file format and how the terminal uses it, pending the owner's example (#3).
-- When the store locks on its own: on idle, on sleep, on screen lock, or only on demand (#6).
-- Whether enabled connections stay up when the window is closed, for example from a tray icon, or end when the app quits (#3, #7).
+- When the store locks on its own: on idle, on sleep, on screen lock, or only on demand (#14).
+- Whether enabled connections stay up when the window is closed, for example from the tray icon, or end when the app quits (#18, #19).
