@@ -225,6 +225,59 @@ fn an_older_copy_is_refused_until_forgotten() {
     assert_eq!(store.body().expect("open"), &homelab());
 }
 
+/// The copy opens on another machine (its own data and state folders) with the same password,
+/// holds the hosts with their pinned host keys and no path of the first machine, and does not
+/// follow later changes.
+#[test]
+fn an_exported_copy_opens_elsewhere_as_a_separate_store() {
+    let first = Scratch::new("export-first");
+    let mut store = first.create();
+    let mut body = homelab();
+    body.hosts[0].host_keys = vec![HOST_KEY.to_owned()];
+    store.save(body.clone()).expect("saved");
+    store.lock();
+    let copy = first.0.join("usb/store copy.sshable");
+    store.export(&copy).expect("exported while locked");
+    let bytes = fs::read(&copy).expect("copy");
+    assert_eq!(
+        fs::metadata(&copy).expect("copy").permissions().mode() & 0o777,
+        0o600
+    );
+    let root = first.0.to_string_lossy();
+    assert!(!String::from_utf8_lossy(&bytes).contains(root.as_ref()));
+
+    let second = Scratch::new("export-second");
+    fs::create_dir_all(second.0.join("data")).expect("folder");
+    fs::copy(&copy, second.store()).expect("carried over");
+    store.unlock(PASSWORD).expect("unlocked");
+    store
+        .save(Body::default())
+        .expect("changed on the first machine");
+
+    let mut moved = second.open();
+    moved.unlock(PASSWORD).expect("same password");
+    assert_eq!(moved.body().expect("open"), &body);
+}
+
+#[test]
+fn export_never_overwrites_the_store_or_its_files() {
+    let scratch = Scratch::new("export-self");
+    let store = scratch.create();
+    for name in [
+        "store.sshable",
+        "store.sshable.previous",
+        "store.sshable.lock",
+    ] {
+        let error = store.export(&scratch.0.join("data").join(name));
+        assert!(matches!(error, Err(StoreError::Invalid(_))), "{name}");
+    }
+    let error = store.export(&scratch.0.join("data/../data/store.sshable"));
+    assert!(matches!(error, Err(StoreError::Invalid(_))));
+    store
+        .export(&scratch.0.join("data/backup.sshable"))
+        .expect("another name in the same folder");
+}
+
 #[test]
 fn a_changed_file_does_not_unlock() {
     let scratch = Scratch::new("tamper");

@@ -6,11 +6,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sshable_native::{
-    ConnectError, Connections, ControlPath, Host, Key, KeyKind, Login, State, Target, Totp, scan,
+    Body, ConnectError, Connections, ControlPath, Cost, Host, Key, KeyKind, Login, Seen, State,
+    Store, Target, Totp, scan,
 };
 
 const ADDRESS: &str = "127.0.0.1";
@@ -590,6 +591,65 @@ fn waits_for_the_unlock_after_a_drop() {
         "{:?}",
         connections.state(&host.id)
     );
+    assert_eq!(
+        terminal(&control, &host.user).as_deref(),
+        Some("sshable-pw")
+    );
+}
+
+/// A store made on one machine and exported opens on another (its own data, state and runtime
+/// folders) with the same password, and its host connects there with the host key pinned on
+/// the first machine, asking nothing (#20).
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn an_exported_store_connects_on_another_machine() {
+    const STORE_PASSWORD: &str = "correct horse battery staple";
+    let cheap = Cost::fixed(19 * 1024, 1);
+    let first = Scratch::new("export-first");
+    let host = Host {
+        password: Some(PASSWORD.to_owned()),
+        ..host("sshable-pw")
+    };
+    let mut store = Store::create(
+        &first.0.join("data/store.sshable"),
+        Seen::new(first.0.join("state/seen.json")),
+        cheap,
+        STORE_PASSWORD,
+    )
+    .expect("created");
+    let mut body = Body::default();
+    body.hosts.push(host.clone());
+    store.save(body).expect("saved");
+    let copy = first.0.join("store-copy.sshable");
+    store.export(&copy).expect("exported");
+    drop(store);
+
+    let second = Scratch::new("export-second");
+    let moved = second.0.join("data/store.sshable");
+    fs::create_dir_all(second.0.join("data")).expect("folder");
+    fs::copy(&copy, &moved).expect("carried over");
+    let mut store =
+        Store::open(&moved, Seen::new(second.0.join("state/seen.json")), cheap).expect("opened");
+    store.unlock(STORE_PASSWORD).expect("same password");
+    let store = Arc::new(Mutex::new(store));
+    let reading = Arc::clone(&store);
+    let connections = Connections::new(
+        &second.0.join("run"),
+        PathBuf::from(env!("CARGO_BIN_EXE_sshable")),
+        move |id: &str| {
+            let store = reading.lock().expect("store");
+            let body = store.body().map_err(|_| ConnectError::Locked)?;
+            let host = body
+                .hosts
+                .iter()
+                .find(|host| host.id == id)
+                .expect("known host");
+            Login::new(host, &body.keys)
+        },
+    )
+    .expect("broker starts");
+    let control = second.control();
+    connections.enable(&host.id, &control).expect("signed in");
     assert_eq!(
         terminal(&control, &host.user).as_deref(),
         Some("sshable-pw")
