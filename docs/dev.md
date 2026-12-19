@@ -31,7 +31,7 @@ CI (`.github/workflows/ci.yml`) runs the web and Markdown checks on a small runn
 | --- | --- |
 | Cargo workspace, `apps/` and `packages/`, rustfmt, Clippy with `-D warnings`, Rust import lint, boundaries | Applies |
 | Web app (Rsbuild, React Router, Tailwind), Biome, markdownlint, TypeScript alias imports | Applies |
-| Tauri desktop shell (`apps/dap`, `packages/native`) | Applies, Linux only; one root Cargo workspace instead of the template's separate native workspace, since there is no server to keep free of WebKitGTK |
+| Tauri desktop shell (`apps/dap`, `packages/native`) | Applies, Linux only, confirmed by [ADR-001](adr/001-connection-engine.md); one root Cargo workspace instead of the template's separate native workspace, since there is no server to keep free of WebKitGTK |
 | Husky hooks, Claude rules, version bump, brand kit layout (`docs/brand/` once a kit exists) | Applies |
 | GitHub Actions CI | Applies; releases are GitHub Actions builds attached to GitHub releases (#21), with no signing |
 | API server (`apps/api`), HTTP contracts (`packages/contracts`), middleware, logger crate | Not applicable: no server |

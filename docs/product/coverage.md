@@ -11,7 +11,7 @@ Maps each requirement in [requirements.md](./requirements.md) to the issue that 
 | Add, edit and delete hosts with every credential | #16 |
 | Store design: one encrypted file, algorithms, unlock slots | #11 |
 | Unlock only by password or hardware passkey, no backdoor | #14, #15 |
-| How the terminal reuses a connection | #10 |
+| How the terminal reuses a connection | [ADR-001](../adr/001-connection-engine.md) (#10) |
 | Control socket path, default `~/.ssh/sockets/%C`, configurable | #12 (decided by the owner) |
 | Enabled host keeps a socket alive and reconnects on drop | #17, #18 |
 | Disabled host removes its socket | #12, #17 |
