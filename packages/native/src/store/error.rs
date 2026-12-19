@@ -25,6 +25,12 @@ pub enum StoreError {
     Damaged,
     /// The file is older than the one last opened on this machine.
     Rollback,
+    /// The form's input cannot be stored; the text says why.
+    Invalid(&'static str),
+    /// No host, key or quick secret has the given id.
+    NotFound,
+    /// A host still signs in with the key.
+    InUse,
     Io(io::Error),
 }
 
@@ -48,6 +54,11 @@ impl fmt::Display for StoreError {
             }
             Self::Rollback => formatter
                 .write_str("This store file is older than the one last opened on this computer."),
+            Self::Invalid(reason) => formatter.write_str(reason),
+            Self::NotFound => formatter.write_str("That item is no longer in the store."),
+            Self::InUse => {
+                formatter.write_str("A host still uses this key. Pick another key there first.")
+            }
             Self::Io(error) => write!(formatter, "The store file cannot be used: {error}"),
         }
     }

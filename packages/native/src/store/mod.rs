@@ -1,6 +1,8 @@
 //! The encrypted store (ADR-002, #14): one file holding every host and secret, sealed with
 //! RSAuth's offline vault and opened with the store password. Hardware keys (#15) add slots later.
 //!
+//! Hosts and keys (#16) change through [`Store::add_host`] and its siblings, which save at once.
+//!
 //! A [`Store`] holds the file's lock from open to drop. It starts locked; [`Store::unlock`] opens
 //! the data key and the body, and [`Store::lock`] wipes both from memory.
 
@@ -8,11 +10,19 @@ mod body;
 mod cost;
 mod error;
 mod file;
+mod host;
+mod key;
 mod seen;
 
-pub use crate::store::body::{Body, Host};
+pub use crate::store::body::Body;
 pub use crate::store::cost::Cost;
 pub use crate::store::error::StoreError;
+pub use crate::store::host::{
+    Change, Host, HostInput, HostSummary, QuickSecret, SecretInput, Totp, TotpAlgorithm,
+    fingerprint,
+};
+pub(crate) use crate::store::host::{address, normalize};
+pub use crate::store::key::{Key, KeyInput, KeyKind, KeySummary, KeyType};
 pub use crate::store::seen::Seen;
 
 use std::fs;
@@ -25,6 +35,9 @@ use rsauth::vault::{
 };
 
 use crate::store::file::{FORMAT, Lock, StoreFile, sibling, write_atomic};
+
+/// Random bytes in a host, key or quick secret id.
+const ITEM_ID_BYTES: usize = 12;
 
 /// The label of the body's encryption, bound with the format, store id, key id and epoch.
 const BODY_LABEL: &str = "sshable/store/body/v1";
@@ -164,6 +177,64 @@ impl Store {
         self.commit(slot, Some(body), false)
     }
 
+    /// The hosts for the list window, in the order they were added.
+    pub fn hosts(&self) -> Result<Vec<HostSummary>, StoreError> {
+        Ok(self.body()?.hosts())
+    }
+
+    /// The stored keys for the host form.
+    pub fn keys(&self) -> Result<Vec<KeySummary>, StoreError> {
+        self.body()?.keys()
+    }
+
+    /// Adds a host and saves. Returns its id.
+    pub fn add_host(&mut self, input: &HostInput) -> Result<String, StoreError> {
+        let id = item_id();
+        let mut body = self.body()?.clone();
+        body.add_host(id.clone(), input, &mut item_id)?;
+        self.save(body)?;
+        tracing::info!(host_id = %id, "native.host.added");
+        Ok(id)
+    }
+
+    /// Replaces host `id`'s fields with `input` and saves.
+    pub fn edit_host(&mut self, id: &str, input: &HostInput) -> Result<(), StoreError> {
+        let mut body = self.body()?.clone();
+        body.edit_host(id, input, &mut item_id)?;
+        self.save(body)?;
+        tracing::info!(host_id = %id, "native.host.edited");
+        Ok(())
+    }
+
+    /// Removes host `id` and saves. Disabling it first is the caller's part (#17).
+    pub fn remove_host(&mut self, id: &str) -> Result<(), StoreError> {
+        let mut body = self.body()?.clone();
+        body.remove_host(id)?;
+        self.save(body)?;
+        tracing::info!(host_id = %id, "native.host.removed");
+        Ok(())
+    }
+
+    /// Imports, generates or adds a key and saves. Returns its id.
+    pub fn add_key(&mut self, input: &KeyInput) -> Result<String, StoreError> {
+        let key = Key::new(item_id(), input, &mut OsRandom)?;
+        let id = key.id.clone();
+        let mut body = self.body()?.clone();
+        body.add_key(key)?;
+        self.save(body)?;
+        tracing::info!(key_id = %id, "native.key.added");
+        Ok(id)
+    }
+
+    /// Removes a key no host uses and saves.
+    pub fn remove_key(&mut self, id: &str) -> Result<(), StoreError> {
+        let mut body = self.body()?.clone();
+        body.remove_key(id)?;
+        self.save(body)?;
+        tracing::info!(key_id = %id, "native.key.removed");
+        Ok(())
+    }
+
     /// Changes the store password: only the password slot is rewrapped, the hosts are not
     /// re-encrypted. The previous copy is replaced too, so it never keeps the old password.
     pub fn change_password(&mut self, current: &str, new: &str) -> Result<(), StoreError> {
@@ -251,6 +322,12 @@ impl Store {
         }
         Ok(())
     }
+}
+
+fn item_id() -> String {
+    let mut id = [0u8; ITEM_ID_BYTES];
+    OsRandom.fill(&mut id);
+    encoding::encode(&id)
 }
 
 /// A password slot at `kdf`'s cost, rebuilt with more passes when the first derivation was fast.
