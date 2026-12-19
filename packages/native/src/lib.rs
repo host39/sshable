@@ -9,6 +9,7 @@ mod harden;
 mod scan;
 mod settings;
 mod store;
+mod triggers;
 
 pub use crate::connect::{ConnectError, Connections, Login, State, helper};
 pub use crate::control::{ControlError, ControlPath, Target, too_long};
@@ -19,6 +20,7 @@ pub use crate::store::{
     Body, Change, Cost, Host, HostInput, HostSummary, Key, KeyInput, KeyKind, KeySummary, KeyType,
     QuickSecret, SecretInput, Seen, Store, StoreError, Totp, TotpAlgorithm, fingerprint,
 };
+pub use crate::triggers::{Trigger, watch_locks};
 
 use tauri::{AppHandle, Manager, Runtime};
 use tracing_subscriber::EnvFilter;

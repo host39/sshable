@@ -1,0 +1,31 @@
+# Locking
+
+The store locks on its own before the machine sleeps, when the screen locks and after the session has been idle, and while it is unlocked its secrets stay out of swap (#32, [ADR-002](adr/002-encrypted-store.md)). `packages/native/src/triggers.rs` and `packages/native/src/store/pin.rs` hold the code.
+
+## Lock Triggers
+
+`watch_locks` starts one thread per source and calls the app's lock function with the trigger. A source the desktop does not offer is logged once (`native.lock.trigger-unavailable`) and the others keep working.
+
+| Trigger | Source |
+| --- | --- |
+| Sleep | logind `PrepareForSleep` on the system bus. SSHable holds a delay inhibitor and releases it only after the store locked, so the lock happens before memory is written to disk for hibernation |
+| Screen lock | The logind session's `LockedHint` turning true (GNOME and KDE set it), and the session's `Lock` signal (`loginctl lock-session`) |
+| Idle | The session's idle time, read every 15 seconds: GNOME's Mutter idle monitor, else `org.freedesktop.ScreenSaver.GetSessionIdleTime` (KDE and others), else the logind session's `IdleHint`. The store locks once when it reaches `idleLockMinutes` and again only after the person came back |
+
+The session is the logind session SSHable runs in, or the user's display session when SSHable was started outside one, such as by a user service.
+
+`idleLockMinutes` in `settings.json` sets the idle timeout: 15 by default, 0 never locks on idle. Each trigger calls `Store::lock`; what enabled connections do then follows `whileLocked` (#14). The window (#19) opens the store and passes the lock function in.
+
+## Memory
+
+| Protection | How |
+| --- | --- |
+| No swap | While unlocked, the pages holding the data key and every string of the decrypted body are locked with `mlock` through `region`, whose guard unlocks on drop, so SSHable's crates keep `unsafe_code = "forbid"`. Locks are per page and do not nest, so a save unlocks the old pages before locking the new ones |
+| No dumps | `harden` makes the process non-dumpable and sets its core limit to zero at start, so `MADV_DONTDUMP` is not needed |
+| Wiped | Locking drops the key and the body, which zeroize their memory, then unlocks the pages |
+
+Locking pages is best effort: past `RLIMIT_MEMLOCK` (commonly 8 MiB, far more than a store needs) the rest stays swappable and SSHable logs `native.store.memory.lock-failed`. The padded plaintext while the body is parsed, copies a move leaves on the stack and the Argon2id working memory are not locked; the argon2 crate wipes its memory when done.
+
+## Tests
+
+The handlers of each trigger run against fake signal sources: sleep locks before releasing its inhibitor and takes a new one after waking, every screen lock locks, and idle locks once per absence. A pinned buffer shows up in `VmLck`.
