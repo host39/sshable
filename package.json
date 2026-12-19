@@ -1,0 +1,35 @@
+{
+  "name": "sshable",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "packageManager": "pnpm@10.33.0",
+  "scripts": {
+    "dev": "pnpm --parallel -r dev",
+    "prepare": "husky",
+    "check": "biome check --changed",
+    "check:all": "biome check .",
+    "check:fix": "biome check --changed --write",
+    "check:fix:all": "biome check --write .",
+    "check:markdown": "markdownlint \"**/*.md\"",
+    "check:markdown:fix": "markdownlint \"**/*.md\" --fix",
+    "type-check": "pnpm -r --parallel type-check",
+    "test": "pnpm -r --if-present test",
+    "boundaries": "node scripts/boundaries.mjs",
+    "update": "pnpm up -r",
+    "update-latest": "pnpm up -r --latest"
+  },
+  "lint-staged": {
+    "*": "biome check --write --no-errors-on-unmatched --files-ignore-unknown=true",
+    "*.rs": "rustfmt --edition 2024"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "catalog:",
+    "@tsconfig/node22": "catalog:",
+    "@types/node": "catalog:",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.7.0",
+    "markdownlint-cli": "catalog:",
+    "typescript": "catalog:"
+  }
+}
