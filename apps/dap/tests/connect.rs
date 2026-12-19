@@ -5,10 +5,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use sshable_native::{
-    ConnectError, Connections, ControlPath, Host, Key, KeyKind, Login, Target, Totp, scan,
+    ConnectError, Connections, ControlPath, Host, Key, KeyKind, Login, State, Target, Totp, scan,
 };
 
 const ADDRESS: &str = "127.0.0.1";
@@ -29,10 +31,25 @@ impl Scratch {
         Self(path)
     }
 
-    fn connections(&self) -> Connections {
+    /// Connections that read `hosts` and `keys`, as the app reads the unlocked store.
+    fn connections(&self, hosts: &[&Host], keys: &[Key]) -> Connections {
+        self.lockable(hosts, keys, Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Like [`Scratch::connections`], with a store that is locked while `locked` is set.
+    fn lockable(&self, hosts: &[&Host], keys: &[Key], locked: Arc<AtomicBool>) -> Connections {
+        let hosts: Vec<Host> = hosts.iter().map(|host| (*host).clone()).collect();
+        let keys = keys.to_vec();
         Connections::new(
             &self.0.join("run"),
             PathBuf::from(env!("CARGO_BIN_EXE_sshable")),
+            move |id: &str| {
+                if locked.load(Ordering::Acquire) {
+                    return Err(ConnectError::Locked);
+                }
+                let host = hosts.iter().find(|host| host.id == id).expect("known host");
+                Login::new(host, &keys)
+            },
         )
         .expect("broker starts")
     }
@@ -132,15 +149,12 @@ fn socket(control: &ControlPath, user: &str) -> PathBuf {
 /// socket is gone and the terminal can no longer sign in.
 fn enable_and_disable(name: &str, host: &Host, keys: &[Key]) {
     let scratch = Scratch::new(name);
-    let connections = scratch.connections();
+    let connections = scratch.connections(&[host], keys);
     let control = scratch.control();
     assert_eq!(terminal(&control, &host.user), None, "no socket yet");
 
-    let login = Login::new(host, keys).expect("login");
-    connections
-        .enable(&host.id, login, &control)
-        .expect("signed in");
-    assert!(connections.connected(&host.id));
+    connections.enable(&host.id, &control).expect("signed in");
+    assert_eq!(connections.state(&host.id), Some(State::Connected));
     assert_eq!(
         terminal(&control, &host.user).as_deref(),
         Some(host.user.as_str())
@@ -149,7 +163,7 @@ fn enable_and_disable(name: &str, host: &Host, keys: &[Key]) {
     assert_no_secret_in_processes(&scratch.0);
 
     connections.disable(&host.id);
-    assert!(!connections.connected(&host.id));
+    assert_eq!(connections.state(&host.id), None);
     assert!(!socket(&control, &host.user).exists());
     assert_eq!(terminal(&control, &host.user), None, "socket closed");
 }
@@ -232,12 +246,9 @@ fn quitting_closes_every_connection() {
         key: Some("key".to_owned()),
         ..host("sshable-key")
     };
-    let connections = scratch.connections();
+    let connections = scratch.connections(&[&password, &keyed], &[key()]);
     for host in [&password, &keyed] {
-        let login = Login::new(host, &[key()]).expect("login");
-        connections
-            .enable(&host.id, login, &control)
-            .expect("signed in");
+        connections.enable(&host.id, &control).expect("signed in");
     }
     drop(connections);
     for host in [&password, &keyed] {
@@ -250,7 +261,7 @@ fn quitting_closes_every_connection() {
 #[ignore = "needs scripts/tests/sshd.sh"]
 fn test_connection_signs_in_and_leaves_nothing() {
     let scratch = Scratch::new("test");
-    let connections = scratch.connections();
+    let connections = scratch.connections(&[], &[]);
     let host = Host {
         password: Some(PASSWORD.to_owned()),
         totp: Some(Totp::parse(TOTP_SECRET).expect("totp")),
@@ -270,24 +281,29 @@ fn test_connection_signs_in_and_leaves_nothing() {
 #[ignore = "needs scripts/tests/sshd.sh"]
 fn failures_say_why_and_leave_the_host_off() {
     let scratch = Scratch::new("fail");
-    let connections = scratch.connections();
     let control = scratch.control();
+    // Each host is enabled once; a failure leaves it off.
+    let enable = |host: &Host| {
+        let connections = scratch.connections(&[host], &[]);
+        let result = connections.enable(&host.id, &control);
+        assert_eq!(connections.state(&host.id), None);
+        result
+    };
 
     let wrong = Host {
+        id: "wrong".to_owned(),
         password: Some("not the password".to_owned()),
         ..host("sshable-pw")
     };
-    let error = connections
-        .enable(&wrong.id, Login::new(&wrong, &[]).expect("login"), &control)
-        .expect_err("refused");
+    let error = enable(&wrong).expect_err("refused");
     assert!(
         matches!(error, ConnectError::WrongPassword | ConnectError::Denied),
         "{error:?}"
     );
-    assert!(!connections.connected(&wrong.id));
 
     // A changed host key stops before any secret is offered.
     let changed = Host {
+        id: "changed".to_owned(),
         password: Some(PASSWORD.to_owned()),
         host_keys: vec![
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICY97hskNLsrWumY0W4NZjWIgUMCqgsBSYDzZO413CPG"
@@ -295,13 +311,7 @@ fn failures_say_why_and_leave_the_host_off() {
         ],
         ..host("sshable-pw")
     };
-    let error = connections
-        .enable(
-            &changed.id,
-            Login::new(&changed, &[]).expect("login"),
-            &control,
-        )
-        .expect_err("refused");
+    let error = enable(&changed).expect_err("refused");
     assert!(
         matches!(error, ConnectError::HostKeyChanged { offered: Some(_) }),
         "{error:?}"
@@ -309,46 +319,31 @@ fn failures_say_why_and_leave_the_host_off() {
 
     // No TOTP secret stored: the code prompt is refused and named.
     let missing = Host {
+        id: "missing".to_owned(),
         password: Some(PASSWORD.to_owned()),
         ..host("sshable-totp")
     };
-    let error = connections
-        .enable(
-            &missing.id,
-            Login::new(&missing, &[]).expect("login"),
-            &control,
-        )
-        .expect_err("refused");
+    let error = enable(&missing).expect_err("refused");
     assert!(
         matches!(error, ConnectError::Prompt(ref prompt) if prompt.contains("Verification code")),
         "{error:?}"
     );
 
     let unpinned = Host {
+        id: "unpinned".to_owned(),
         host_keys: Vec::new(),
         ..host("sshable-pw")
     };
-    let error = connections
-        .enable(
-            &unpinned.id,
-            Login::new(&unpinned, &[]).expect("login"),
-            &control,
-        )
-        .expect_err("refused");
+    let error = enable(&unpinned).expect_err("refused");
     assert!(matches!(error, ConnectError::NoHostKey), "{error:?}");
 
     let closed = Host {
+        id: "closed".to_owned(),
         port: 1,
         password: Some(PASSWORD.to_owned()),
         ..host("sshable-pw")
     };
-    let error = connections
-        .enable(
-            &closed.id,
-            Login::new(&closed, &[]).expect("login"),
-            &control,
-        )
-        .expect_err("refused");
+    let error = enable(&closed).expect_err("refused");
     assert!(matches!(error, ConnectError::Unreachable(_)), "{error:?}");
     for user in ["sshable-pw", "sshable-totp"] {
         assert!(!socket(&control, user).exists());
@@ -381,12 +376,222 @@ fn pkcs11_token_host() {
     enable_and_disable("token", &host, &[token(Some("1234"))]);
 
     let scratch = Scratch::new("token-pin");
-    let connections = scratch.connections();
+    let connections = scratch.connections(&[], &[]);
     let error = connections
         .test(Login::new(&host, &[token(None)]).expect("login"))
         .expect_err("no PIN");
     assert!(
         matches!(error, ConnectError::Prompt(ref prompt) if prompt.starts_with("Enter PIN for")),
         "{error:?}"
+    );
+}
+
+/// Waits up to `limit` for `done`, checking every 200 milliseconds.
+fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    done()
+}
+
+/// The process id of the master on `control`'s socket for `user`, from `ssh -O check`.
+fn master(control: &ControlPath, user: &str, address: &str) -> Option<u32> {
+    let output = Command::new("ssh")
+        .args(["-F", "/dev/null", "-O", "check", "-o"])
+        .arg(format!("ControlPath={}", control.pattern()))
+        .args(["-p", &PORT.to_string(), "-l", user, address])
+        .stdin(Stdio::null())
+        .output()
+        .expect("ssh runs");
+    let text = String::from_utf8_lossy(&output.stderr);
+    let start = text.find("pid=")? + 4;
+    text[start..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+fn kill(pid: u32) {
+    let status = Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(status.success());
+}
+
+/// The master is killed (as a crash or the OOM killer would), so its socket is left behind:
+/// SSHable signs in again, waiting for the next TOTP period, at the same path.
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn reconnects_after_the_master_dies() {
+    let scratch = Scratch::new("killed");
+    let control = scratch.control();
+    let host = Host {
+        password: Some(PASSWORD.to_owned()),
+        totp: Some(Totp::parse(TOTP_SECRET).expect("totp")),
+        ..host("sshable-totp")
+    };
+    let connections = scratch.connections(&[&host], &[]);
+    connections.enable(&host.id, &control).expect("signed in");
+    let path = socket(&control, &host.user);
+    let first = master(&control, &host.user, ADDRESS).expect("master runs");
+
+    kill(first);
+    assert!(
+        until(Duration::from_secs(10), || {
+            connections.state(&host.id) != Some(State::Connected)
+        }),
+        "the drop is noticed"
+    );
+    assert!(
+        until(Duration::from_secs(60), || {
+            connections.state(&host.id) == Some(State::Connected)
+        }),
+        "{:?}",
+        connections.state(&host.id)
+    );
+    let second = master(&control, &host.user, ADDRESS).expect("master runs again");
+    assert_ne!(first, second);
+    assert_eq!(socket(&control, &host.user), path);
+    assert!(path.exists());
+    assert_eq!(
+        terminal(&control, &host.user).as_deref(),
+        Some("sshable-totp")
+    );
+}
+
+/// Drops every packet to 127.0.0.2:2222 until dropped.
+struct Firewall;
+
+const RULE: [&str; 13] = [
+    "INPUT",
+    "-p",
+    "tcp",
+    "-d",
+    "127.0.0.2",
+    "--dport",
+    "2222",
+    "-m",
+    "comment",
+    "--comment",
+    "sshable-test",
+    "-j",
+    "DROP",
+];
+
+impl Firewall {
+    fn block() -> Self {
+        iptables("-I");
+        Self
+    }
+}
+
+impl Drop for Firewall {
+    fn drop(&mut self) {
+        iptables("-D");
+    }
+}
+
+fn iptables(action: &str) {
+    let status = Command::new("sudo")
+        .args(["-n", "iptables", action])
+        .args(RULE)
+        .status()
+        .expect("sudo runs");
+    assert!(status.success(), "sudo -n iptables {action} failed");
+}
+
+/// The link goes silent, as when the Wi-Fi drops or the laptop wakes on another network. A check
+/// (which the watcher also runs after a sleep or a route change) finds the master unanswered,
+/// SSHable retries with backoff while the host is unreachable, and the socket comes back at the
+/// same path once the network does.
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn reconnects_after_the_network_returns() {
+    let scratch = Scratch::new("network");
+    let control = scratch.control();
+    let host = Host {
+        address: "127.0.0.2".to_owned(),
+        password: Some(PASSWORD.to_owned()),
+        ..host("sshable-pw")
+    };
+    let target = Target {
+        host: host.address.clone(),
+        port: PORT,
+        user: host.user.clone(),
+    };
+    let connections = scratch.connections(&[&host], &[]);
+    connections.enable(&host.id, &control).expect("signed in");
+    let path = control.socket(&target).expect("ssh -G");
+    let first = master(&control, &host.user, &host.address).expect("master runs");
+
+    let firewall = Firewall::block();
+    connections.check();
+    assert!(
+        until(Duration::from_secs(45), || matches!(
+            connections.state(&host.id),
+            Some(State::Reconnecting { reason: Some(_) })
+        )),
+        "{:?}",
+        connections.state(&host.id)
+    );
+    drop(firewall);
+    connections.check();
+    assert!(
+        until(Duration::from_secs(60), || {
+            connections.state(&host.id) == Some(State::Connected)
+        }),
+        "{:?}",
+        connections.state(&host.id)
+    );
+    let second = master(&control, &host.user, &host.address).expect("master runs again");
+    assert_ne!(first, second);
+    assert_eq!(control.socket(&target).expect("ssh -G"), path);
+    assert!(path.exists());
+}
+
+/// A drop while the store is locked waits for the unlock (#14's default, `keepOpen`), then
+/// reconnects.
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn waits_for_the_unlock_after_a_drop() {
+    let scratch = Scratch::new("locked");
+    let control = scratch.control();
+    let host = Host {
+        password: Some(PASSWORD.to_owned()),
+        ..host("sshable-pw")
+    };
+    let locked = Arc::new(AtomicBool::new(false));
+    let connections = scratch.lockable(&[&host], &[], Arc::clone(&locked));
+    connections.enable(&host.id, &control).expect("signed in");
+
+    locked.store(true, Ordering::Release);
+    kill(master(&control, &host.user, ADDRESS).expect("master runs"));
+    assert!(
+        until(Duration::from_secs(10), || {
+            connections.state(&host.id) == Some(State::Locked)
+        }),
+        "{:?}",
+        connections.state(&host.id)
+    );
+    assert!(!socket(&control, &host.user).exists());
+
+    locked.store(false, Ordering::Release);
+    connections.check();
+    assert!(
+        until(Duration::from_secs(30), || {
+            connections.state(&host.id) == Some(State::Connected)
+        }),
+        "{:?}",
+        connections.state(&host.id)
+    );
+    assert_eq!(
+        terminal(&control, &host.user).as_deref(),
+        Some("sshable-pw")
     );
 }

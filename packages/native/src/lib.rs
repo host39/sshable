@@ -10,7 +10,7 @@ mod scan;
 mod settings;
 mod store;
 
-pub use crate::connect::{ConnectError, Connections, Login, helper};
+pub use crate::connect::{ConnectError, Connections, Login, State, helper};
 pub use crate::control::{ControlError, ControlPath, Target, too_long};
 pub use crate::harden::harden;
 pub use crate::scan::{HostKey, scan};

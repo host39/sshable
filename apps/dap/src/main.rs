@@ -2,7 +2,7 @@
 //! shared setup from `packages/native`. The same binary is the askpass and known hosts helper of
 //! its connections (ADR-001).
 
-use sshable_native::Connections;
+use sshable_native::{ConnectError, Connections};
 use tauri::{Manager, RunEvent};
 
 fn main() {
@@ -50,5 +50,10 @@ fn main() {
 
 fn connections() -> Result<Connections, Box<dyn std::error::Error>> {
     let runtime = Connections::runtime().ok_or("XDG_RUNTIME_DIR is not set")?;
-    Ok(Connections::new(&runtime, std::env::current_exe()?)?)
+    // Nothing enables a host until the window's commands arrive (#19), which hand in the store.
+    Ok(Connections::new(
+        &runtime,
+        std::env::current_exe()?,
+        |_: &str| Err(ConnectError::Locked),
+    )?)
 }
