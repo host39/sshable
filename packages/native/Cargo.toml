@@ -20,6 +20,7 @@ sha2.workspace = true
 signature.workspace = true
 ssh-key.workspace = true
 tauri.workspace = true
+tauri-plugin-dialog.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 zbus.workspace = true

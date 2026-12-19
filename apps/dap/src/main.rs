@@ -1,9 +1,13 @@
-//! SSHable for Linux (`apps/dap/README.md`): the web app in a small Tauri 2 window, with the
-//! shared setup from `packages/native`. The same binary is the askpass and known hosts helper of
-//! its connections (ADR-001).
+//! SSHable for Linux (`apps/dap/README.md`): the web app in a small Tauri 2 window and a tray
+//! icon, with the shared setup and commands from `packages/native`. The same binary is the
+//! askpass and known hosts helper of its connections (ADR-001).
 
-use sshable_native::{ConnectError, Connections};
-use tauri::{Manager, RunEvent};
+mod tray;
+
+use sshable_native::{App, Cost};
+use tauri::{Manager, RunEvent, WindowEvent};
+
+use crate::tray::Tray;
 
 /// Given to the app when Start at Login launches it: start without showing the window.
 const HIDDEN: &str = "--hidden";
@@ -28,17 +32,43 @@ fn main() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![HIDDEN]),
         ))
+        // Open Store, Export Store and Import Key pick files from Rust (`packages/native`).
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(sshable_native::handler())
         .setup(|app| {
-            match connections() {
-                Ok(connections) => {
-                    app.manage(connections);
+            let paths = App::paths().ok_or("HOME or XDG_RUNTIME_DIR is not set")?;
+            app.manage(App::new(paths, Cost::calibrated())?);
+            let handle = app.handle().clone();
+            let reading = handle.clone();
+            sshable_native::watch_locks(
+                move || reading.state::<App>().idle_lock(),
+                move |trigger| {
+                    tracing::info!(trigger = ?trigger, "dap.store.lock-triggered");
+                    handle.state::<App>().lock();
+                },
+            );
+            match tray::start(app.handle()) {
+                Ok(()) => {
+                    app.manage(Tray);
                 }
-                Err(error) => tracing::error!(error = %error, "native.connections.failed"),
+                // Without a tray (no StatusNotifier host), closing the window quits.
+                Err(error) => tracing::warn!(error = %error, "dap.tray.failed"),
             }
             if !std::env::args().any(|arg| arg == HIDDEN) {
                 sshable_native::show(app.handle());
             }
             Ok(())
+        })
+        // With a tray, closing the window hides it; Quit is in the tray menu.
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && window.try_state::<Tray>().is_some()
+            {
+                api.prevent_close();
+                if let Err(error) = window.hide() {
+                    tracing::warn!(error = %error, "dap.window.hide-failed");
+                }
+            }
         })
         .build(tauri::generate_context!());
     let app = match app {
@@ -51,19 +81,9 @@ fn main() {
     app.run(|app, event| {
         // Quitting closes every connection and removes every socket (#17).
         if let RunEvent::Exit = event
-            && let Some(connections) = app.try_state::<Connections>()
+            && let Some(state) = app.try_state::<App>()
         {
-            connections.close();
+            state.close();
         }
     });
-}
-
-fn connections() -> Result<Connections, Box<dyn std::error::Error>> {
-    let runtime = Connections::runtime().ok_or("XDG_RUNTIME_DIR is not set")?;
-    // Nothing enables a host until the window's commands arrive (#19), which hand in the store.
-    Ok(Connections::new(
-        &runtime,
-        std::env::current_exe()?,
-        |_: &str| Err(ConnectError::Locked),
-    )?)
 }

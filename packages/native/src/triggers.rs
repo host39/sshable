@@ -37,10 +37,11 @@ pub enum Trigger {
     Idle,
 }
 
-/// Starts every lock trigger the desktop offers. `timeout` is the idle timeout, `None` for never.
-/// The threads run for the life of the process.
+/// Starts every lock trigger the desktop offers. `timeout` reads the idle timeout at each poll,
+/// `None` for never, so a change in the settings applies at once. The threads run for the life of
+/// the process.
 pub fn watch_locks(
-    timeout: Option<Duration>,
+    timeout: impl Fn() -> Option<Duration> + Send + 'static,
     lock: impl Fn(Trigger) + Send + Sync + Clone + 'static,
 ) {
     let sleeping = lock.clone();
@@ -80,18 +81,17 @@ pub fn watch_locks(
         screen(requests, &requested);
         Ok(())
     });
-    if let Some(limit) = timeout {
-        spawn("idle", move || {
-            let reader = Idle::find()?;
-            let readings = std::iter::from_fn(|| {
-                std::thread::sleep(IDLE_POLL);
-                Some(reader.read())
-            })
-            .flatten();
-            idle(readings, limit, &lock);
-            Ok(())
-        });
-    }
+    spawn("idle", move || {
+        let reader = Idle::find()?;
+        let readings = std::iter::from_fn(|| {
+            std::thread::sleep(IDLE_POLL);
+            Some(reader.read())
+        })
+        .flatten()
+        .map(|reading| (reading, timeout()));
+        idle(readings, &lock);
+        Ok(())
+    });
 }
 
 /// Runs one trigger source on a named thread and logs when the desktop does not offer it.
@@ -152,11 +152,12 @@ fn screen(locked: impl Iterator<Item = bool>, lock: &dyn Fn(Trigger)) {
     }
 }
 
-/// Locks once when the idle time reaches `limit`, and again only after the person was back.
-fn idle(readings: impl Iterator<Item = Duration>, limit: Duration, lock: &dyn Fn(Trigger)) {
+/// Locks once when the idle time reaches the limit read with it, and again only after the person
+/// was back. A `None` limit never locks.
+fn idle(readings: impl Iterator<Item = (Duration, Option<Duration>)>, lock: &dyn Fn(Trigger)) {
     let mut fired = false;
-    for idle in readings {
-        if idle < limit {
+    for (idle, limit) in readings {
+        if limit.is_none_or(|limit| idle < limit) {
             fired = false;
         } else if !fired {
             fired = true;
@@ -290,8 +291,9 @@ mod tests {
         let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
         let locks = RefCell::new(0);
         idle(
-            [1, 14, 15, 16, 40, 0, 3, 15, 20].map(minutes).into_iter(),
-            minutes(15),
+            [1, 14, 15, 16, 40, 0, 3, 15, 20]
+                .map(|reading| (minutes(reading), Some(minutes(15))))
+                .into_iter(),
             &|trigger| {
                 assert_eq!(trigger, Trigger::Idle);
                 *locks.borrow_mut() += 1;

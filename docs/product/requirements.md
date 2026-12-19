@@ -53,9 +53,12 @@ The window is a short list of hosts, not a full-screen app. Each row shows the h
 
 Headquarter never stores SSH keys and has no SSH or shell access ([Headquarter ADR-009](https://github.com/host39/headquarter/blob/main/docs/adr/009-device-enrollment-identity-and-trust.md)). SSH credentials belong in SSHable, a separate app on the person's own computer.
 
+## Decisions
+
+- Enabled connections stay up while the store is locked, since the person may be using them; nothing new connects until the unlock (owner, #14). Closing them on lock is a setting.
+- No recovery key: the store unlocks only with the password or a hardware key, and several hardware keys can be registered so a lost one is covered by another (owner, #14).
+- Closing the window hides it to the tray and connections stay up; Quit in the tray closes them (#19).
+
 ## Open Questions
 
-- What enabled connections do while the store is locked: stay up with no new connections (the current default) or close (#14).
-- Whether a recovery key, shown once at creation, may also unlock the store (#14). Not built unless the owner says yes.
 - Quick secrets (#26): which hosts the picker lists, whether the shortcuts work with no host connected, the clear timeout, and how shortcuts are bound on Wayland desktops that do not let apps register global shortcuts.
-- Whether enabled connections stay up when the window is closed, for example from the tray icon, or end when the app quits (#18, #19).

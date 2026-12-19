@@ -1,0 +1,128 @@
+// The app's commands (`packages/native/src/app/commands.rs`). Views carry no secret; secrets only
+// go out, inside forms.
+import { invoke } from "@tauri-apps/api/core";
+
+export type StoreState = "missing" | "locked" | "unlocked";
+
+export type Row =
+  | { status: "off"; failure: string | null }
+  | { status: "connecting" }
+  | { status: "connected" }
+  | { status: "reconnecting"; reason: string | null }
+  | { status: "locked" }
+  | { status: "failed"; reason: string; retrying: boolean };
+
+export type HostKey = { key: string; fingerprint: string };
+
+export type HostView = {
+  id: string;
+  name: string;
+  address: string;
+  port: number;
+  user: string;
+  password: boolean;
+  totp: boolean;
+  key: string | null;
+  secrets: { id: string; name: string }[];
+  hostKeys: HostKey[];
+  enabled: boolean;
+  row: Row;
+};
+
+export type KeyView = {
+  id: string;
+  name: string;
+  kind: "file" | "securityKey" | "pkcs11";
+  public: string;
+  fingerprint: string;
+};
+
+export type Status = {
+  store: StoreState;
+  path: string | null;
+  problem: string | null;
+  hosts: HostView[];
+  keys: KeyView[];
+};
+
+export type SecretChange =
+  { action: "keep" } | { action: "clear" } | { action: "set"; value: string };
+
+export type HostForm = {
+  name: string;
+  address: string;
+  port: number;
+  user: string;
+  password: SecretChange;
+  totp: SecretChange;
+  key: string | null;
+  secrets: { id: string | null; name: string; value: string | null }[];
+  hostKeys: string[];
+};
+
+export type KeyForm =
+  | { type: "generate"; name: string }
+  | { type: "pkcs11"; name: string; provider: string; public: string; pin: string | null };
+
+export type WhileLocked = "keepOpen" | "closeAll";
+
+export type SettingsForm = {
+  controlPath: string;
+  whileLocked: WhileLocked;
+  idleLockMinutes: number;
+};
+
+/** A failed command: `kind` is `rollback` when Open Anyway may help. */
+export type Failure = { kind: "rollback" | "error"; message: string };
+
+/** The person-facing text of a failed command. */
+export function failureText(error: unknown): string {
+  if (typeof error === "object" && error !== null && "message" in error) {
+    return String((error as Failure).message);
+  }
+  return String(error);
+}
+
+export function isRollback(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as Failure).kind === "rollback";
+}
+
+/** The form of a saved host with every secret kept, for Test Connection and toggles of fields. */
+export function keepForm(host: HostView): HostForm {
+  return {
+    name: host.name,
+    address: host.address,
+    port: host.port,
+    user: host.user,
+    password: { action: "keep" },
+    totp: { action: "keep" },
+    key: host.key,
+    secrets: host.secrets.map((secret) => ({ id: secret.id, name: secret.name, value: null })),
+    hostKeys: host.hostKeys.map((hostKey) => hostKey.key),
+  };
+}
+
+export const api = {
+  status: () => invoke<Status>("status"),
+  createStore: (password: string) => invoke<void>("create_store", { password }),
+  unlock: (password: string, anyway = false) => invoke<void>("unlock", { password, anyway }),
+  lock: () => invoke<void>("lock"),
+  openStore: () => invoke<boolean>("open_store"),
+  exportStore: () => invoke<boolean>("export_store"),
+  changePassword: (current: string, next: string) =>
+    invoke<void>("change_password", { current, new: next }),
+  addHost: (form: HostForm) => invoke<string>("add_host", { form }),
+  editHost: (id: string, form: HostForm) => invoke<void>("edit_host", { id, form }),
+  removeHost: (id: string) => invoke<void>("remove_host", { id }),
+  enableHost: (id: string) => invoke<void>("enable_host", { id }),
+  disableHost: (id: string) => invoke<void>("disable_host", { id }),
+  retry: () => invoke<void>("retry"),
+  testHost: (id: string | null, form: HostForm) => invoke<void>("test_host", { id, form }),
+  scanHost: (address: string, port: number) => invoke<HostKey[]>("scan_host", { address, port }),
+  addKey: (form: KeyForm) => invoke<KeyView>("add_key", { form }),
+  importKey: (name: string, passphrase: string | null) =>
+    invoke<KeyView | null>("import_key", { name, passphrase }),
+  removeKey: (id: string) => invoke<void>("remove_key", { id }),
+  settings: () => invoke<SettingsForm>("settings"),
+  saveSettings: (form: SettingsForm) => invoke<void>("save_settings", { form }),
+};

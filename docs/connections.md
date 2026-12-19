@@ -31,7 +31,7 @@ Each reconnect reads the host from the unlocked store again, so an edited passwo
 | Reconnecting | Signing in again, or waiting 2, 4, 8 or 16 seconds after a failure; the last reason is shown |
 | Failed, retrying | Five reconnects failed: the last reason is shown and SSHable tries every 5 minutes until the host is turned off |
 | Failed | The server refused the sign-in or the host key changed. SSHable does not retry on its own, so a wrong password never locks the account; Retry, editing the host or unlocking tries again |
-| Locked | The connection dropped while the store was locked (`whileLocked: keepOpen`, #14). It reconnects after the unlock |
+| Locked | The connection dropped while the store was locked (`whileLocked: keepOpen`, the owner's default in #14). It reconnects after the unlock |
 
 The socket path never changes, so a terminal's `ssh` works again as soon as the row shows Connected.
 
@@ -67,7 +67,6 @@ A failed sign-in leaves the host off and no socket behind. Logs name the host by
 ## Not Yet
 
 - FIDO2 security keys (`sk-*`) are refused with a plain message until the agent signs on the device (#35).
-- Whether locking the store keeps live connections open is the owner's open question in #14; the built default keeps them and waits for the unlock to reconnect.
 - Sleep and network changes are detected by polling; listening to logind and NetworkManager over D-Bus would add a dependency for a few seconds less.
 
 ## Live Tests

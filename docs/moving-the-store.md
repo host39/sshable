@@ -10,7 +10,7 @@ The copy is a separate store from then on: nothing syncs, and changes on either 
 
 ## Open Store
 
-On the other computer the person picks the copied file. SSHable opens it with `Store::open` and remembers the path in `settings.json` (`store`, an absolute path; unset means the default `$XDG_DATA_HOME/sshable/store.sshable`). `Settings::store_path` returns the file to open at start.
+On the other computer the person picks the copied file with Open Store, on the first screen or in Settings. SSHable opens it with `Store::open` and remembers the path in `settings.json` (`store`, an absolute path; unset means the default `$XDG_DATA_HOME/sshable/store.sshable`). `Settings::store_path` returns the file to open at start.
 
 The copy unlocks with the same password. Hardware keys (#15) work on any machine, because the unlock comes from the key itself. Hosts do not ask for trust again: their accepted host keys are in the file.
 
@@ -18,7 +18,7 @@ The copy unlocks with the same password. Hardware keys (#15) work on any machine
 
 | Kept outside the file | Where |
 | --- | --- |
-| Control path pattern, `whileLocked`, the store's path | `settings.json` under `$XDG_CONFIG_HOME/sshable/` |
+| Control path pattern, `whileLocked`, the idle lock, which hosts are turned on, the store's path | `settings.json` under `$XDG_CONFIG_HOME/sshable/` |
 | The newest epoch seen of each store, for the rollback check | `seen.json` under `$XDG_STATE_HOME/sshable/` |
 | Broker, agent and test sockets | `$XDG_RUNTIME_DIR/sshable` |
 

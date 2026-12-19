@@ -14,7 +14,7 @@ The store locks on its own before the machine sleeps, when the screen locks and 
 
 The session is the logind session SSHable runs in, or the user's display session when SSHable was started outside one, such as by a user service.
 
-`idleLockMinutes` in `settings.json` sets the idle timeout: 15 by default, 0 never locks on idle. Each trigger calls `Store::lock`; what enabled connections do then follows `whileLocked` (#14). The window (#19) opens the store and passes the lock function in.
+`idleLockMinutes` in `settings.json` sets the idle timeout: 15 by default, 0 never locks on idle. Each trigger calls `Store::lock`; what enabled connections do then follows `whileLocked` (#14). The app (#19) passes `App::lock` in and reads the idle timeout at each poll, so a change in Settings applies at once.
 
 ## Memory
 
