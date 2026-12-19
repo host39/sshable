@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# A throwaway sshd on 127.0.0.1:2222 for the connection tests (#17, `apps/dap/tests/connect.rs`).
+# A throwaway sshd on 127.0.0.1:2222 and 127.0.0.2:2222 for the connection tests (#17, #18,
+# `apps/dap/tests/connect.rs`).
 # Run as root on a disposable machine or CI runner: it adds three users and a PAM service.
 #
 #   sshable-pw    password (keyboard-interactive)
@@ -7,7 +8,8 @@
 #   sshable-key   the passphrase-protected test key in packages/native/tests/fixtures
 #   sshable-token the P-256 test key the tests import into a SoftHSM token (PKCS#11)
 #
-# Needs openssh-server, libpam-google-authenticator, openssl and softhsm2. Stop it with
+# Needs openssh-server, libpam-google-authenticator, openssl and softhsm2; the reconnect test also
+# runs `sudo -n iptables`. Stop it with
 # `kill "$(cat /run/sshable-sshd.pid)"`.
 set -euo pipefail
 
@@ -84,6 +86,8 @@ hostkey=/etc/ssh/sshable_host_ed25519_key
 [[ -f ${hostkey} ]] || ssh-keygen -q -t ed25519 -N "" -f "${hostkey}"
 cat >/etc/ssh/sshable-sshd_config <<CONFIG
 ListenAddress 127.0.0.1
+# The reconnect test cuts this address off with a firewall rule, leaving the other tests alone.
+ListenAddress 127.0.0.2
 Port ${port}
 HostKey ${hostkey}
 PidFile /run/sshable-sshd.pid

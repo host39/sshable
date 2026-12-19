@@ -11,7 +11,29 @@ Enabling a host signs in once and keeps an OpenSSH control socket open, so a pla
 | Test Connection | The same sign-in on a socket of its own in the runtime folder, closed right after. `Body::draft` builds the host from the form without saving, so a new host can be tested first |
 | Quit | Every master is closed and every socket removed |
 
-A host keeps its master until it is disabled or the app quits. A master that drops stays down until #18 adds reconnecting.
+A host keeps its master until it is disabled or the app quits, and SSHable reconnects it when it drops.
+
+## Reconnecting
+
+A watcher thread looks at every enabled host once a second (#18):
+
+| Sign | What SSHable does |
+| --- | --- |
+| The master exits: a server restart, a crash, or its keep-alives giving up (`ServerAliveInterval=15`, `ServerAliveCountMax=3`, about 45 seconds of silence) | Removes the old socket and signs in again at the same path |
+| The machine woke from sleep (the wall clock ran ahead of the monotonic clock), or the routes and addresses in `/proc/net` changed (another network, a VPN) | Runs `true` on each host through its socket. No answer in 10 seconds means the link is dead: the master is stopped and SSHable signs in again. Waiting hosts retry at once |
+| `Connections::check`, called after an unlock, a host edit or Retry | Same as a wake, and the failure count starts again |
+
+Each reconnect reads the host from the unlocked store again, so an edited password is used. After a TOTP sign-in SSHable waits for the next code period, since servers often refuse a code they have seen.
+
+| Row | When |
+| --- | --- |
+| Connected | The master answers |
+| Reconnecting | Signing in again, or waiting 2, 4, 8 or 16 seconds after a failure; the last reason is shown |
+| Failed, retrying | Five reconnects failed: the last reason is shown and SSHable tries every 5 minutes until the host is turned off |
+| Failed | The server refused the sign-in or the host key changed. SSHable does not retry on its own, so a wrong password never locks the account; Retry, editing the host or unlocking tries again |
+| Locked | The connection dropped while the store was locked (`whileLocked: keepOpen`, #14). It reconnects after the unlock |
+
+The socket path never changes, so a terminal's `ssh` works again as soon as the row shows Connected.
 
 ## How Secrets Reach `ssh`
 
@@ -45,11 +67,12 @@ A failed sign-in leaves the host off and no socket behind. Logs name the host by
 ## Not Yet
 
 - FIDO2 security keys (`sk-*`) are refused with a plain message until the agent signs on the device (#35).
-- Reconnecting after a drop is #18; what locking the store does to live connections is #14.
+- Whether locking the store keeps live connections open is the owner's open question in #14; the built default keeps them and waits for the unlock to reconnect.
+- Sleep and network changes are detected by polling; listening to logind and NetworkManager over D-Bus would add a dependency for a few seconds less.
 
 ## Live Tests
 
-`apps/dap/tests/connect.rs` signs in to a real `sshd` with the SSHable binary as the helper: password, password plus TOTP, a key with a passphrase, a SoftHSM PKCS#11 token, Test Connection, quitting and the failures above. Each test checks that a terminal `ssh` runs a command through the socket with no prompt, and that no secret appears in a file, a process argument or a child environment.
+`apps/dap/tests/connect.rs` signs in to a real `sshd` with the SSHable binary as the helper: password, password plus TOTP, a key with a passphrase, a SoftHSM PKCS#11 token, Test Connection, quitting and the failures above. The reconnect tests kill the master, cut `127.0.0.2:2222` off with an `iptables` rule (`sudo -n`) and drop a connection while the store is locked, and check that the socket comes back at the same path. Each test checks that a terminal `ssh` runs a command through the socket with no prompt, and that no secret appears in a file, a process argument or a child environment.
 
 ```sh
 sudo bash scripts/tests/sshd.sh   # throwaway users and an sshd on 127.0.0.1:2222

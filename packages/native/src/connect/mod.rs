@@ -1,13 +1,18 @@
 //! Enabled hosts (#17, ADR-001): the system `ssh` signs in once as a control master and keeps the
 //! socket open, so a terminal `ssh` to the same host needs no prompt. SSHable answers the master's
 //! prompts through the broker and its key through a private agent, then wipes both once the master
-//! is up: an authenticated master needs no secret, and a reconnect (#18) reads them again.
+//! is up: an authenticated master needs no secret, and a reconnect reads them again.
+//!
+//! A watcher thread reconnects masters that drop (#18): it sees the master exit (its keep-alives
+//! give up after about 45 seconds), checks live masters after a sleep or a network change, and
+//! signs in again with backoff at the same socket path.
 //!
 //! Disabling a host, quitting and dropping [`Connections`] close the master and remove its socket.
 
 mod agent;
 mod broker;
 mod helper;
+mod watch;
 
 pub use crate::connect::helper::helper;
 
@@ -17,9 +22,10 @@ use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::atomic::AtomicU32;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ssh_key::{Algorithm, PrivateKey};
 use zeroize::Zeroizing;
@@ -27,6 +33,7 @@ use zeroize::Zeroizing;
 use crate::connect::agent::Agent;
 use crate::connect::broker::{Broker, Notes, Session};
 use crate::connect::helper::{BROKER, KNOWN};
+use crate::connect::watch::Watch;
 use crate::control::{ControlError, ControlPath, Target, secure};
 use crate::store::{Host, Key, KeyKind, Totp, item_id};
 
@@ -35,6 +42,14 @@ const SIGN_IN: Duration = Duration::from_secs(45);
 /// How long a master gets to exit after `ssh -O exit` before it is killed.
 const EXIT: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
+/// How often the watcher looks at the masters, the clock and the network.
+const TICK: Duration = Duration::from_secs(1);
+/// How long a master may take to run `true` on the host after a sleep or a network change before
+/// SSHable counts the connection as dead.
+const PROBE: Duration = Duration::from_secs(10);
+/// Failed reconnects before the row shows Failed and retries slow down to [`SLOW`].
+const FAILED: u32 = 5;
+const SLOW: Duration = Duration::from_secs(300);
 /// The most of a master's error output kept to explain a failure, in bytes.
 const STDERR_LIMIT: usize = 8 * 1024;
 
@@ -58,14 +73,88 @@ enum Identity {
     },
 }
 
-/// The running masters of enabled hosts, and the broker that answers their prompts.
+/// Reads host `id`'s sign-in from the store each time it connects, so a reconnect uses the
+/// current secrets. Returns [`ConnectError::Locked`] while the store is locked.
+type Logins = dyn Fn(&str) -> Result<Login, ConnectError> + Send + Sync;
+
+/// The masters of enabled hosts, the broker that answers their prompts, and the watcher that
+/// reconnects them (#18).
 pub struct Connections {
+    shared: Arc<Shared>,
+    watcher: Mutex<Option<JoinHandle<()>>>,
+}
+
+struct Shared {
     runtime: PathBuf,
     /// The SSHable binary, run by `ssh` in helper mode.
     helper: PathBuf,
     broker: Broker,
-    /// Masters by host id; `None` while the host signs in.
-    masters: Mutex<HashMap<String, Option<Master>>>,
+    logins: Box<Logins>,
+    /// Enabled hosts by id. The watcher waits on `signal` with this lock.
+    hosts: Mutex<HashMap<String, Entry>>,
+    signal: Condvar,
+    /// Set by [`Connections::check`] until the watcher acts on it.
+    checked: AtomicBool,
+    closed: AtomicBool,
+    /// Reconnects and checks in flight, at most one per host.
+    workers: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// What an enabled host's row shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    /// The first sign-in is running.
+    Connecting,
+    Connected,
+    /// The connection dropped and SSHable signs in again. `reason` is the last failure, if any.
+    Reconnecting {
+        reason: Option<String>,
+    },
+    /// The connection dropped while the store was locked. It reconnects after the unlock.
+    Locked,
+    /// Repeated failures. `retrying` says whether SSHable keeps trying at a slow pace; it stops
+    /// after a refused sign-in, so a wrong password never locks the account.
+    Failed {
+        reason: String,
+        retrying: bool,
+    },
+}
+
+struct Entry {
+    control: ControlPath,
+    /// Set when the host is disabled or the app quits; a sign-in in flight stops at once. Each
+    /// enable gets a new one, which also tells a late worker that the host it served is gone.
+    cancel: Arc<AtomicBool>,
+    phase: Phase,
+    /// Failed sign-ins since the last connection.
+    failures: u32,
+    reason: Option<String>,
+    /// When the last sign-in succeeded, so a reconnect never offers the same TOTP code twice.
+    signed_in: Option<SystemTime>,
+}
+
+enum Phase {
+    /// The first sign-in, run by [`Connections::enable`].
+    Starting,
+    Up(Master),
+    /// A worker checks that the master still reaches the host; it holds the master meanwhile.
+    Probing,
+    /// A worker signs in again.
+    Busy,
+    /// The next attempt is due at this time.
+    Waiting(Instant),
+    /// The store is locked; waits for [`Connections::check`].
+    Locked,
+    /// The server refused the sign-in; waits for [`Connections::check`].
+    Stopped,
+}
+
+/// What a worker does for one host.
+enum Job {
+    /// Check that a master that looks alive still reaches the host.
+    Probe(Master),
+    /// Sign in again, after stopping what is left of the old master.
+    Reconnect(Option<Master>),
 }
 
 struct Master {
@@ -73,6 +162,15 @@ struct Master {
     control: ControlPath,
     target: Target,
     path: PathBuf,
+}
+
+/// One worker's host and job.
+struct Task {
+    id: String,
+    cancel: Arc<AtomicBool>,
+    control: ControlPath,
+    signed_in: Option<SystemTime>,
+    job: Job,
 }
 
 /// Why a host could not be enabled or tested. The text is for the person; it never holds a
@@ -98,6 +196,8 @@ pub enum ConnectError {
     Unreachable(String),
     /// A master that SSHable did not start already answers on the socket.
     AlreadyOpen(PathBuf),
+    /// The store is locked, so the secrets cannot be read.
+    Locked,
     /// The host was disabled while it signed in.
     Cancelled,
     /// The sign-in did not finish in time.
@@ -184,9 +284,13 @@ impl Connections {
             .map(|path| path.join("sshable"))
     }
 
-    /// Readies `runtime` (created `0700`, refused when others can write to it) and starts the
-    /// broker. `helper` is the SSHable binary.
-    pub fn new(runtime: &Path, helper: PathBuf) -> Result<Self, ConnectError> {
+    /// Readies `runtime` (created `0700`, refused when others can write to it), starts the broker
+    /// and the watcher. `helper` is the SSHable binary; `logins` reads a host's sign-in.
+    pub fn new(
+        runtime: &Path,
+        helper: PathBuf,
+        logins: impl Fn(&str) -> Result<Login, ConnectError> + Send + Sync + 'static,
+    ) -> Result<Self, ConnectError> {
         // Both paths become `ssh -o` values, which split on spaces and quotes.
         for path in [runtime, helper.as_path()] {
             if path
@@ -201,56 +305,70 @@ impl Connections {
             }
         }
         secure(runtime)?;
-        Ok(Self {
+        let shared = Arc::new(Shared {
             runtime: runtime.to_owned(),
             helper,
             broker: Broker::start(runtime)?,
-            masters: Mutex::new(HashMap::new()),
+            logins: Box::new(logins),
+            hosts: Mutex::new(HashMap::new()),
+            signal: Condvar::new(),
+            checked: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            workers: Mutex::new(Vec::new()),
+        });
+        let watching = Arc::clone(&shared);
+        let watcher = std::thread::Builder::new()
+            .name("sshable-watch".to_owned())
+            .spawn(move || watching.watch())?;
+        Ok(Self {
+            shared,
+            watcher: Mutex::new(Some(watcher)),
         })
     }
 
-    /// Signs host `id` in and keeps its master on the socket `control` gives. Blocks until the
-    /// master is up or the sign-in failed; an enabled host stays as it is.
-    pub fn enable(
-        &self,
-        id: &str,
-        login: Login,
-        control: &ControlPath,
-    ) -> Result<(), ConnectError> {
+    /// Signs host `id` in and keeps its master on the socket `control` gives, reconnecting it
+    /// when it drops. Blocks until the master is up or the first sign-in failed, which leaves the
+    /// host off. An enabled host stays as it is.
+    pub fn enable(&self, id: &str, control: &ControlPath) -> Result<(), ConnectError> {
+        let cancel = Arc::new(AtomicBool::new(false));
         {
-            let mut masters = self.masters();
-            match masters.get_mut(id) {
-                None => {}
-                Some(None) => return Ok(()),
-                Some(Some(master)) => {
-                    if running(&mut master.child) {
-                        return Ok(());
-                    }
-                    // The master stopped on its own; reconnecting is #18.
-                    if let Some(Some(master)) = masters.remove(id) {
-                        stop(master);
-                    }
-                }
+            let mut hosts = self.shared.hosts();
+            if hosts.contains_key(id) {
+                return Ok(());
             }
-            masters.insert(id.to_owned(), None);
+            hosts.insert(
+                id.to_owned(),
+                Entry {
+                    control: control.clone(),
+                    cancel: Arc::clone(&cancel),
+                    phase: Phase::Starting,
+                    failures: 0,
+                    reason: None,
+                    signed_in: None,
+                },
+            );
         }
-        let result = self.sign_in(login, control);
-        let mut masters = self.masters();
-        let pending = matches!(masters.get(id), Some(None));
-        match result {
-            Ok(master) if pending => {
-                masters.insert(id.to_owned(), Some(master));
+        let result =
+            (self.shared.logins)(id).and_then(|login| self.shared.sign_in(login, control, &cancel));
+        let mut hosts = self.shared.hosts();
+        let entry = hosts
+            .get_mut(id)
+            .filter(|entry| Arc::ptr_eq(&entry.cancel, &cancel));
+        match (result, entry) {
+            (Ok(master), Some(entry)) => {
+                entry.phase = Phase::Up(master);
+                entry.signed_in = Some(SystemTime::now());
                 tracing::info!(host_id = %id, "native.connection.enabled");
                 Ok(())
             }
-            Ok(master) => {
-                drop(masters);
+            (Ok(master), None) => {
+                drop(hosts);
                 stop(master);
                 Err(ConnectError::Cancelled)
             }
-            Err(error) => {
-                if pending {
-                    masters.remove(id);
+            (Err(error), entry) => {
+                if entry.is_some() {
+                    hosts.remove(id);
                 }
                 tracing::warn!(host_id = %id, reason = error.code(), "native.connection.failed");
                 Err(error)
@@ -258,28 +376,38 @@ impl Connections {
         }
     }
 
-    /// Closes host `id`'s master and removes its socket. A host still signing in is cancelled.
+    /// Closes host `id`'s master and removes its socket. A sign-in or reconnect in flight stops.
     pub fn disable(&self, id: &str) {
-        let master = self.masters().remove(id).flatten();
-        if let Some(master) = master {
-            stop(master);
+        let entry = self.shared.hosts().remove(id);
+        if let Some(entry) = entry {
+            entry.cancel.store(true, Ordering::Release);
+            if let Phase::Up(master) = entry.phase {
+                stop(master);
+            }
             tracing::info!(host_id = %id, "native.connection.disabled");
         }
     }
 
-    /// Whether host `id`'s master is running.
-    pub fn connected(&self, id: &str) -> bool {
-        self.masters()
-            .get_mut(id)
-            .and_then(Option::as_mut)
-            .is_some_and(|master| running(&mut master.child))
+    /// What host `id`'s row shows, or `None` when it is not enabled.
+    pub fn state(&self, id: &str) -> Option<State> {
+        self.shared.hosts().get(id).map(Entry::state)
+    }
+
+    /// Checks every connection now and retries every waiting one without delay, as after a wake
+    /// from sleep. Call it after unlocking the store, after editing a host, and for Retry.
+    pub fn check(&self) {
+        self.shared.checked.store(true, Ordering::Release);
+        self.shared.signal.notify_all();
     }
 
     /// Test Connection: signs in once with `login` on a socket of its own, then closes it.
     pub fn test(&self, login: Login) -> Result<(), ConnectError> {
-        let pattern = format!("{}/test-%C", self.runtime.display());
+        let pattern = format!("{}/test-%C", self.shared.runtime.display());
         let control = ControlPath::new(pattern)?;
-        match self.sign_in(login, &control) {
+        match self
+            .shared
+            .sign_in(login, &control, &AtomicBool::new(false))
+        {
             Ok(master) => {
                 stop(master);
                 tracing::info!("native.connection.tested");
@@ -292,23 +420,247 @@ impl Connections {
         }
     }
 
-    /// Closes every master and removes every socket, as quitting does.
+    /// Closes every master and removes every socket, as quitting does. Reconnects in flight stop.
     pub fn close(&self) {
+        self.shared.closed.store(true, Ordering::Release);
+        self.shared.signal.notify_all();
+        let watcher = self
+            .watcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(watcher) = watcher {
+            let _ = watcher.join();
+        }
         let masters: Vec<Master> = self
-            .masters()
+            .shared
+            .hosts()
             .drain()
-            .filter_map(|(_, master)| master)
+            .filter_map(|(_, entry)| {
+                entry.cancel.store(true, Ordering::Release);
+                match entry.phase {
+                    Phase::Up(master) => Some(master),
+                    _ => None,
+                }
+            })
             .collect();
         for master in masters {
             stop(master);
         }
+        let workers = std::mem::take(&mut *self.shared.workers());
+        for worker in workers {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for Connections {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl Shared {
+    fn hosts(&self) -> MutexGuard<'_, HashMap<String, Entry>> {
+        self.hosts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn masters(&self) -> MutexGuard<'_, HashMap<String, Option<Master>>> {
-        self.masters.lock().unwrap_or_else(PoisonError::into_inner)
+    fn workers(&self) -> MutexGuard<'_, Vec<JoinHandle<()>>> {
+        self.workers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn sign_in(&self, login: Login, control: &ControlPath) -> Result<Master, ConnectError> {
+    /// The watcher: notices masters that exit, checks live ones after a sleep or a network change,
+    /// and starts each reconnect when it is due.
+    fn watch(self: Arc<Self>) {
+        let mut watch = Watch::new();
+        let mut hosts = self.hosts();
+        loop {
+            hosts = match self.signal.wait_timeout(hosts, TICK) {
+                Ok((hosts, _)) => hosts,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+            if self.closed.load(Ordering::Acquire) {
+                return;
+            }
+            let checked = self.checked.swap(false, Ordering::AcqRel);
+            let moved = watch.moved();
+            let now = Instant::now();
+            let mut jobs = Vec::new();
+            for (id, entry) in hosts.iter_mut() {
+                let exited = match &mut entry.phase {
+                    Phase::Up(master) => !running(&mut master.child),
+                    _ => false,
+                };
+                let probe = match &entry.phase {
+                    Phase::Up(_) if exited => {
+                        tracing::warn!(host_id = %id, "native.connection.dropped");
+                        false
+                    }
+                    Phase::Up(_) if moved || checked => true,
+                    Phase::Waiting(due) if *due <= now || moved || checked => false,
+                    Phase::Locked if moved || checked => false,
+                    Phase::Stopped if checked => false,
+                    _ => continue,
+                };
+                if checked {
+                    entry.failures = 0;
+                }
+                let next = if probe { Phase::Probing } else { Phase::Busy };
+                let job = match std::mem::replace(&mut entry.phase, next) {
+                    Phase::Up(master) if probe => Job::Probe(master),
+                    Phase::Up(master) => Job::Reconnect(Some(master)),
+                    _ => Job::Reconnect(None),
+                };
+                jobs.push(Task {
+                    id: id.clone(),
+                    cancel: Arc::clone(&entry.cancel),
+                    control: entry.control.clone(),
+                    signed_in: entry.signed_in,
+                    job,
+                });
+            }
+            if jobs.is_empty() {
+                continue;
+            }
+            let mut workers = self.workers();
+            workers.retain(|worker| !worker.is_finished());
+            for task in jobs {
+                let shared = Arc::clone(&self);
+                let spawned = std::thread::Builder::new()
+                    .name("sshable-reconnect".to_owned())
+                    .spawn(move || shared.work(task));
+                match spawned {
+                    Ok(worker) => workers.push(worker),
+                    Err(error) => {
+                        tracing::error!(error = %error, "native.connection.worker-failed")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs one host's probe or reconnect and records the outcome, unless the host was disabled
+    /// meanwhile.
+    fn work(&self, task: Task) {
+        let Task {
+            id,
+            cancel,
+            control,
+            signed_in,
+            job,
+        } = task;
+        let dead = match job {
+            Job::Probe(master) => {
+                if answers(&master, &cancel) {
+                    let mut hosts = self.hosts();
+                    match hosts
+                        .get_mut(&id)
+                        .filter(|entry| Arc::ptr_eq(&entry.cancel, &cancel))
+                    {
+                        Some(entry) => entry.phase = Phase::Up(master),
+                        None => {
+                            drop(hosts);
+                            stop(master);
+                        }
+                    }
+                    return;
+                }
+                tracing::warn!(host_id = %id, "native.connection.unanswered");
+                if let Some(entry) = self
+                    .hosts()
+                    .get_mut(&id)
+                    .filter(|entry| Arc::ptr_eq(&entry.cancel, &cancel))
+                {
+                    entry.phase = Phase::Busy;
+                }
+                Some(master)
+            }
+            Job::Reconnect(master) => master,
+        };
+        // Stopping clears the old socket, so the new master listens at the same path.
+        if let Some(master) = dead {
+            stop(master);
+        }
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let result = self
+            .login(&id, signed_in, &cancel)
+            .and_then(|login| self.sign_in(login, &control, &cancel));
+        let mut hosts = self.hosts();
+        let Some(entry) = hosts
+            .get_mut(&id)
+            .filter(|entry| Arc::ptr_eq(&entry.cancel, &cancel))
+        else {
+            drop(hosts);
+            if let Ok(master) = result {
+                stop(master);
+            }
+            return;
+        };
+        match result {
+            Ok(master) => {
+                entry.phase = Phase::Up(master);
+                entry.failures = 0;
+                entry.reason = None;
+                entry.signed_in = Some(SystemTime::now());
+                tracing::info!(host_id = %id, "native.connection.reconnected");
+            }
+            Err(error) => {
+                tracing::warn!(
+                    host_id = %id,
+                    reason = error.code(),
+                    failures = entry.failures + 1,
+                    "native.connection.reconnect-failed"
+                );
+                entry.phase = match &error {
+                    ConnectError::Locked => Phase::Locked,
+                    ConnectError::Cancelled => return,
+                    error if error.retry() => {
+                        entry.failures += 1;
+                        Phase::Waiting(Instant::now() + delay(entry.failures))
+                    }
+                    _ => {
+                        entry.failures += 1;
+                        Phase::Stopped
+                    }
+                };
+                entry.reason = Some(error.to_string());
+            }
+        }
+    }
+
+    /// Host `id`'s sign-in from the store. When its last sign-in used this TOTP period, waits for
+    /// the next one: servers often refuse a code they have seen.
+    fn login(
+        &self,
+        id: &str,
+        signed_in: Option<SystemTime>,
+        cancel: &AtomicBool,
+    ) -> Result<Login, ConnectError> {
+        let login = (self.logins)(id)?;
+        if let (Some(totp), Some(signed_in)) = (&login.totp, signed_in) {
+            let period = u64::from(totp.period.max(1));
+            let step = |time: SystemTime| {
+                time.duration_since(UNIX_EPOCH)
+                    .map_or(0, |since| since.as_secs() / period)
+            };
+            while step(SystemTime::now()) == step(signed_in) {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(ConnectError::Cancelled);
+                }
+                std::thread::sleep(POLL);
+            }
+        }
+        Ok(login)
+    }
+
+    fn sign_in(
+        &self,
+        login: Login,
+        control: &ControlPath,
+        cancel: &AtomicBool,
+    ) -> Result<Master, ConnectError> {
         if login.host_keys.is_empty() {
             return Err(ConnectError::NoHostKey);
         }
@@ -391,38 +743,52 @@ impl Connections {
         let pid = child.id();
         owner.store(pid, std::sync::atomic::Ordering::Release);
         let stderr = drain(&mut child);
-        let outcome = wait(&mut child, control, &target, &path);
+        let outcome = wait(&mut child, control, &target, &path, cancel);
         let notes = self.broker.finish(pid);
         drop(agent);
-        match outcome {
-            Ok(()) => Ok(Master {
+        if outcome == Outcome::Up {
+            return Ok(Master {
                 child,
                 control: control.clone(),
                 target,
                 path,
-            }),
-            Err(timeout) => {
-                if timeout {
-                    let _ = child.kill();
-                }
-                let _ = child.wait();
-                let output = stderr.join().unwrap_or_default();
-                if let Err(error) = control.clear(&target, &path) {
-                    tracing::warn!(error = %error, "native.control.clear-failed");
-                }
-                Err(if timeout {
-                    ConnectError::Timeout
-                } else {
-                    failure(&notes, &output)
-                })
-            }
+            });
         }
+        if outcome != Outcome::Exited {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+        let output = stderr.join().unwrap_or_default();
+        if let Err(error) = control.clear(&target, &path) {
+            tracing::warn!(error = %error, "native.control.clear-failed");
+        }
+        Err(match outcome {
+            Outcome::Timeout => ConnectError::Timeout,
+            Outcome::Cancelled => ConnectError::Cancelled,
+            _ => failure(&notes, &output),
+        })
     }
 }
 
-impl Drop for Connections {
-    fn drop(&mut self) {
-        self.close();
+impl Entry {
+    fn state(&self) -> State {
+        let failed = self.failures >= FAILED;
+        match &self.phase {
+            Phase::Starting => State::Connecting,
+            Phase::Up(_) | Phase::Probing => State::Connected,
+            Phase::Locked => State::Locked,
+            Phase::Stopped => State::Failed {
+                reason: self.reason.clone().unwrap_or_default(),
+                retrying: false,
+            },
+            Phase::Busy | Phase::Waiting(_) if failed => State::Failed {
+                reason: self.reason.clone().unwrap_or_default(),
+                retrying: true,
+            },
+            Phase::Busy | Phase::Waiting(_) => State::Reconnecting {
+                reason: self.reason.clone(),
+            },
+        }
     }
 }
 
@@ -438,6 +804,7 @@ impl ConnectError {
             Self::Prompt(_) => "prompt",
             Self::Unreachable(_) => "unreachable",
             Self::AlreadyOpen(_) => "already-open",
+            Self::Locked => "locked",
             Self::Cancelled => "cancelled",
             Self::Timeout => "timeout",
             Self::Unsupported(_) => "unsupported",
@@ -446,6 +813,20 @@ impl ConnectError {
             Self::Control(_) => "control",
             Self::Io(_) => "io",
         }
+    }
+
+    /// Whether trying again later may work. A refused sign-in is not retried: a wrong password
+    /// sent again and again can lock the account on the server.
+    fn retry(&self) -> bool {
+        matches!(
+            self,
+            Self::Unreachable(_)
+                | Self::Timeout
+                | Self::AlreadyOpen(_)
+                | Self::Ssh(_)
+                | Self::Control(_)
+                | Self::Io(_)
+        )
     }
 }
 
@@ -481,6 +862,7 @@ impl fmt::Display for ConnectError {
                 "Another connection already uses {}. Close it first.",
                 path.display()
             ),
+            Self::Locked => formatter.write_str("The store is locked. Unlock it to connect."),
             Self::Cancelled => formatter.write_str("The host was turned off while it signed in."),
             Self::Timeout => formatter.write_str("The sign-in took too long and was stopped."),
             Self::Unsupported(reason) => formatter.write_str(reason),
@@ -510,26 +892,76 @@ fn running(child: &mut Child) -> bool {
     matches!(child.try_wait(), Ok(None))
 }
 
-/// Waits until the master answers on its socket. `Err(true)` is a timeout, `Err(false)` an exit.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Up,
+    Exited,
+    Timeout,
+    Cancelled,
+}
+
+/// Waits until the master answers on its socket, exits, runs out of time or is cancelled.
 fn wait(
     child: &mut Child,
     control: &ControlPath,
     target: &Target,
     path: &Path,
-) -> Result<(), bool> {
+    cancel: &AtomicBool,
+) -> Outcome {
     let deadline = Instant::now() + SIGN_IN;
     loop {
         if !running(child) {
-            return Err(false);
+            return Outcome::Exited;
         }
         // The master listens only after it signed in.
         if path.exists() && control.alive(target) {
-            return Ok(());
+            return Outcome::Up;
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Outcome::Cancelled;
         }
         if Instant::now() > deadline {
-            return Err(true);
+            return Outcome::Timeout;
         }
         std::thread::sleep(POLL);
+    }
+}
+
+/// Whether `master` still reaches its host: `true` runs there through the socket within
+/// [`PROBE`]. Any answer counts, even a refusal to run it; only silence means the link is dead.
+fn answers(master: &Master, cancel: &AtomicBool) -> bool {
+    let mut command = master.control.ssh(
+        &master.target,
+        &["-o", "ControlMaster=no", "-o", "BatchMode=yes", "-T"],
+    );
+    command
+        .arg("true")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let Ok(mut child) = command.spawn() else {
+        return true;
+    };
+    let deadline = Instant::now() + PROBE;
+    while running(&mut child) {
+        if Instant::now() > deadline || cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return cancel.load(Ordering::Acquire);
+        }
+        std::thread::sleep(POLL);
+    }
+    let _ = child.wait();
+    true
+}
+
+/// How long to wait before reconnect attempt `failures + 1`: 2, 4, 8 and 16 seconds, then
+/// [`SLOW`] once the row shows Failed.
+fn delay(failures: u32) -> Duration {
+    if failures >= FAILED {
+        SLOW
+    } else {
+        Duration::from_secs(1 << failures)
     }
 }
 
@@ -667,13 +1099,32 @@ mod tests {
     }
 
     #[test]
+    fn backs_off_then_retries_slowly() {
+        let delays: Vec<u64> = (1..=6).map(|failures| delay(failures).as_secs()).collect();
+        assert_eq!(delays, [2, 4, 8, 16, 300, 300]);
+    }
+
+    #[test]
+    fn retries_only_what_may_pass_later() {
+        assert!(ConnectError::Unreachable("No route to host".to_owned()).retry());
+        assert!(ConnectError::Timeout.retry());
+        assert!(!ConnectError::WrongPassword.retry());
+        assert!(!ConnectError::HostKeyChanged { offered: None }.retry());
+        assert!(!ConnectError::Locked.retry());
+    }
+
+    #[test]
     fn escapes_tokens_in_paths() {
         assert_eq!(escape(Path::new("/run/a%b")), "/run/a%%b");
     }
 
     #[test]
     fn refuses_runtime_paths_ssh_cannot_carry() {
-        let error = Connections::new(Path::new("/tmp/with space"), PathBuf::from("/bin/true"));
+        let error = Connections::new(
+            Path::new("/tmp/with space"),
+            PathBuf::from("/bin/true"),
+            |_: &str| Err(ConnectError::Locked),
+        );
         assert!(matches!(error, Err(ConnectError::Ssh(_))));
     }
 }
