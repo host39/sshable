@@ -5,6 +5,7 @@ SSHable is a small local app that remembers how to sign in to every machine in a
 - [Idea](docs/product/idea.md)
 - [Requirements](docs/product/requirements.md)
 - [Requirement coverage](docs/product/coverage.md)
+- [Working on SSHable](docs/dev.md)
 - The roadmap is the [GitHub issues](https://github.com/host39/sshable/issues).
 
 ## License

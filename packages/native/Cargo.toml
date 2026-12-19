@@ -1,0 +1,16 @@
+[package]
+name = "sshable-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Shared Rust for the SSHable desktop app: commands and app setup"
+
+[dependencies]
+tauri.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
