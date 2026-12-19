@@ -5,6 +5,9 @@
 use sshable_native::{ConnectError, Connections};
 use tauri::{Manager, RunEvent};
 
+/// Given to the app when Start at Login launches it: start without showing the window.
+const HIDDEN: &str = "--hidden";
+
 fn main() {
     // Started by a master's `ssh`: answer it and exit, before any logging or window.
     if let Some(code) = sshable_native::helper() {
@@ -20,6 +23,11 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             sshable_native::show(app);
         }))
+        // Start at Login (#21): an XDG autostart entry, off until the person turns it on.
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![HIDDEN]),
+        ))
         .setup(|app| {
             match connections() {
                 Ok(connections) => {
@@ -27,7 +35,9 @@ fn main() {
                 }
                 Err(error) => tracing::error!(error = %error, "native.connections.failed"),
             }
-            sshable_native::show(app.handle());
+            if !std::env::args().any(|arg| arg == HIDDEN) {
+                sshable_native::show(app.handle());
+            }
             Ok(())
         })
         .build(tauri::generate_context!());

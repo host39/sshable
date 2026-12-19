@@ -1,0 +1,134 @@
+name: Release
+
+# Builds the Linux packages (#21): the .deb and the AppImage, unsigned. Every run checks that the
+# .deb installs and starts on clean Ubuntu LTS images. A published release gets both packages
+# attached; other runs keep them as workflow artifacts. Pull requests run it only when the
+# packaging changes.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "apps/dap/tauri.conf.json"
+      - "apps/dap/Cargo.toml"
+      - "apps/dap/src/main.rs"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build packages
+    # The oldest supported Ubuntu LTS: the AppImage runs on systems with this glibc or newer.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev file
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the .deb and the AppImage
+        run: make build
+
+      - name: Keep the packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sshable-linux
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+          retention-days: 14
+
+  install:
+    name: Install on ${{ matrix.image }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:22.04", "ubuntu:24.04"]
+    container: ${{ matrix.image }}
+    steps:
+      - name: Fetch the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sshable-linux
+
+      - name: Install the .deb
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y ./deb/*.deb xvfb xauth
+
+      # A clean start: the app runs until stopped (exit 124 from timeout) and logs no failure.
+      - name: Start the app
+        run: |
+          export XDG_RUNTIME_DIR=/tmp/runtime
+          mkdir -m 0700 -p "$XDG_RUNTIME_DIR"
+          set +e
+          timeout 20 xvfb-run -a sshable > app.log 2>&1
+          code=$?
+          set -e
+          cat app.log
+          test "$code" -eq 124
+          ! grep -E "native\.(app|connections)\.failed|panicked" app.log
+
+  attach:
+    name: Attach to the release
+    if: github.event_name == 'release'
+    needs: install
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sshable-linux
+
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          sha256sum deb/*.deb appimage/*.AppImage > SHA256SUMS.txt
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            deb/*.deb appimage/*.AppImage SHA256SUMS.txt
