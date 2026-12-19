@@ -58,10 +58,17 @@ chmod 600 "${home}/.ssh/authorized_keys"
 # "sshable-test" (PIN 1234) with the P-256 test key.
 owner="${SUDO_USER:-root}"
 tokens=/var/lib/softhsm/tokens
+# Debian keeps the configuration and token folders to the softhsm group; the tests run as the
+# owner, who is not in it. The configuration holds no secret.
+chmod o+rx /etc/softhsm /var/lib/softhsm
+chmod o+r /etc/softhsm/softhsm2.conf
 install -d -m 700 -o "${owner}" "${tokens}"
 find "${tokens}" -mindepth 1 -delete
 sudo -u "${owner}" softhsm2-util --init-token --free --label sshable-test --pin 1234 --so-pin 12345678 >/dev/null
-sudo -u "${owner}" softhsm2-util --import "${token}" --token sshable-test --label sshable --id 01 --pin 1234 >/dev/null
+copy="$(mktemp)"
+install -m 600 -o "${owner}" "${token}" "${copy}"
+sudo -u "${owner}" softhsm2-util --import "${copy}" --token sshable-test --label sshable --id 01 --pin 1234 >/dev/null
+rm -f "${copy}"
 
 # sshd names its PAM service after the program, so a link gets a service of its own.
 ln -sf "$(command -v sshd || echo /usr/sbin/sshd)" /usr/local/sbin/sshable-sshd
