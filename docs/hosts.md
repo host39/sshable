@@ -26,9 +26,9 @@ Keys are stored once and picked by hosts, so one key serves several hosts. A key
 | --- | --- | --- |
 | OpenSSH key | The private key file as imported, and its passphrase when it has one | Importing a file: an encrypted key must open with the given passphrase; DSA is refused |
 | Generated key | A new Ed25519 key | **Generate**: the list shows its public key to copy into the server's `authorized_keys` |
-| FIDO2 security key (`sk-*`) | The handle file; the private key stays on the device | Importing the `id_*_sk` file. Picking a key from the connected devices needs libfido2 and a real key, and arrives with the agent (#17) |
+| FIDO2 security key (`sk-*`) | The handle file; the private key stays on the device | Importing the `id_*_sk` file. Signing in with it and picking a key from the connected devices need libfido2 and a real key (#35) |
 | PIV or PKCS#11 token | The provider library path, the token key's public key and, optionally, its PIN | The form; `ssh` signs through `PKCS11Provider` |
 
 ## Test Connection
 
-`scan` runs `ssh-keyscan` against the address and port and returns each offered host key with its SHA-256 fingerprint. The person accepts the ones they recognise and the form saves them as the host's host keys. Signing in once with the stored credentials before saving needs the connection engine and arrives with #17.
+`scan` runs `ssh-keyscan` against the address and port and returns each offered host key with its SHA-256 fingerprint. The person accepts the ones they recognise and the form saves them as the host's host keys. Then `Connections::test` signs in once with the form's credentials, built by `Body::draft` without saving, and closes the connection ([connections](connections.md)).

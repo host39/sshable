@@ -5,7 +5,10 @@
 use std::fmt;
 
 use data_encoding::BASE32_NOPAD;
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
+use sha1::Sha1;
+use sha2::{Sha256, Sha512};
 use ssh_key::{HashAlg, PublicKey};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -199,6 +202,14 @@ impl Body {
         Ok(())
     }
 
+    /// The host `input` would save as, without saving it, so Test Connection can sign in before
+    /// the form is saved. `id` names the host being edited, whose kept secrets come along.
+    pub fn draft(&self, id: Option<&str>, input: &HostInput) -> Result<Host, StoreError> {
+        let old = id.map(|id| self.host(id)).transpose()?;
+        let id = id.map_or_else(String::new, str::to_owned);
+        self.build(id, old, input, &mut String::new)
+    }
+
     pub(crate) fn remove_host(&mut self, id: &str) -> Result<(), StoreError> {
         let index = self.index(id)?;
         self.hosts.remove(index).zeroize();
@@ -329,6 +340,39 @@ impl Totp {
         }
         Ok(totp)
     }
+}
+
+impl Totp {
+    /// The code for `now`, in seconds since the Unix epoch (RFC 6238, dynamic truncation of
+    /// RFC 4226), zero-padded to [`Totp::digits`].
+    pub fn code(&self, now: u64) -> Zeroizing<String> {
+        let key = Zeroizing::new(
+            BASE32_NOPAD
+                .decode(self.secret.as_bytes())
+                .unwrap_or_default(),
+        );
+        let counter = (now / u64::from(self.period.max(1))).to_be_bytes();
+        let digest = Zeroizing::new(match self.algorithm {
+            TotpAlgorithm::Sha1 => mac::<Hmac<Sha1>>(&key, &counter),
+            TotpAlgorithm::Sha256 => mac::<Hmac<Sha256>>(&key, &counter),
+            TotpAlgorithm::Sha512 => mac::<Hmac<Sha512>>(&key, &counter),
+        });
+        let offset = usize::from(digest[digest.len() - 1] & 0x0f);
+        let value = u32::from_be_bytes([
+            digest[offset] & 0x7f,
+            digest[offset + 1],
+            digest[offset + 2],
+            digest[offset + 3],
+        ]);
+        let code = value % 10u32.pow(u32::from(self.digits));
+        Zeroizing::new(format!("{code:0width$}", width = usize::from(self.digits)))
+    }
+}
+
+fn mac<M: Mac + KeyInit>(key: &[u8], message: &[u8]) -> Vec<u8> {
+    let mut mac = <M as KeyInit>::new_from_slice(key).expect("HMAC takes a key of any length");
+    mac.update(message);
+    mac.finalize().into_bytes().to_vec()
 }
 
 /// `text` without `prefix`, matched without regard to case.

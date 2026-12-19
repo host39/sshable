@@ -324,7 +324,8 @@ impl Store {
     }
 }
 
-fn item_id() -> String {
+/// A random id for a host, key, quick secret or socket name.
+pub(crate) fn item_id() -> String {
     let mut id = [0u8; ITEM_ID_BYTES];
     OsRandom.fill(&mut id);
     encoding::encode(&id)
