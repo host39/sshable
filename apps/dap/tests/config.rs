@@ -45,3 +45,13 @@ fn bundles_linux_packages_only() {
         serde_json::json!(["deb", "appimage"])
     );
 }
+
+#[test]
+fn the_deb_needs_an_openssh_client_with_known_hosts_command() {
+    let config = config();
+    // `KnownHostsCommand` arrived in OpenSSH 8.5 (ADR-001).
+    assert_eq!(
+        config["bundle"]["linux"]["deb"]["depends"],
+        serde_json::json!(["openssh-client (>= 1:8.5)"])
+    );
+}

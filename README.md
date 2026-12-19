@@ -13,6 +13,25 @@ SSHable is a small local app that remembers how to sign in to every machine in a
 - [Working on SSHable](docs/dev.md)
 - The roadmap is the [GitHub issues](https://github.com/host39/sshable/issues).
 
+## Install
+
+Each [GitHub release](https://github.com/host39/sshable/releases) carries a `.deb` and an AppImage for x86-64 Linux, built by GitHub Actions and not signed. `SHA256SUMS.txt` lists their checksums.
+
+```sh
+sudo apt install ./SSHable_*_amd64.deb   # Debian, Ubuntu 22.04 and newer
+chmod +x SSHable_*.AppImage && ./SSHable_*.AppImage
+```
+
+| Needs | Why |
+| --- | --- |
+| OpenSSH client 8.5 or newer | SSHable runs the system `ssh` as the control master and answers host keys through `KnownHostsCommand` (8.5). The `.deb` depends on it; with the AppImage, install `openssh-client` yourself |
+| WebKitGTK 4.1 | The window. The `.deb` pulls it in; the AppImage carries it |
+| logind and a desktop session | Locking before sleep, on screen lock and after idle ([locking](docs/locking.md)). Without them the store locks only by hand |
+| Tray support on GNOME | GNOME shows tray icons only with the AppIndicator extension (`gnome-shell-extension-appindicator`), once the tray arrives (#19) |
+| libfido2 | Security keys (FIDO2), once #35 adds them |
+
+Start at Login is off by default. Turning it on writes an XDG autostart entry (`~/.config/autostart/SSHable.desktop`) that starts SSHable with its window hidden.
+
 ## License
 
 [MIT](LICENSE)
