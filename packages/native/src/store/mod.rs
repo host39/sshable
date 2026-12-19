@@ -255,6 +255,21 @@ impl Store {
         Ok(())
     }
 
+    /// Writes a copy of the store file to `to`, for another machine (#20). The copy opens with
+    /// the same password and keys and carries every host with its pinned host keys; nothing
+    /// machine-specific is in the file. From then on it is a separate store: nothing syncs. Works
+    /// while locked, since the copy is the encrypted file as last saved.
+    pub fn export(&self, to: &Path) -> Result<(), StoreError> {
+        if beside(to, &self.path)? {
+            return Err(StoreError::Invalid(
+                "Choose another place for the copy: the store and its own files live there.",
+            ));
+        }
+        write_atomic(to, &encode(&self.file)?)?;
+        tracing::info!(epoch = self.file.vault.epoch, "native.store.exported");
+        Ok(())
+    }
+
     /// Forgets the newest epoch this machine saw of this store, so an older copy unlocks
     /// (Open Anyway after [`StoreError::Rollback`]).
     pub fn forget_seen(&self) -> Result<(), StoreError> {
@@ -378,6 +393,30 @@ fn open_body(keys: &Keys, file: &StoreFile) -> Result<Body, StoreError> {
     ];
     let plain = keys.decrypt(BODY_LABEL, &fields, &sealed)?;
     Body::unpad(&plain)
+}
+
+/// Whether `path` is the store at `store` or one of its own files (`.previous`, `.lock`, `.new`).
+fn beside(path: &Path, store: &Path) -> io::Result<bool> {
+    let (Some(name), Some(directory)) = (path.file_name(), path.parent()) else {
+        return Ok(true);
+    };
+    let (Some(store_name), Some(store_directory)) = (store.file_name(), store.parent()) else {
+        return Ok(false);
+    };
+    let directory = if directory.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        directory
+    };
+    let same = match fs::canonicalize(directory) {
+        Ok(directory) => directory == fs::canonicalize(store_directory)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    Ok(same
+        && name
+            .as_encoded_bytes()
+            .starts_with(store_name.as_encoded_bytes()))
 }
 
 fn encode(file: &StoreFile) -> io::Result<Vec<u8>> {

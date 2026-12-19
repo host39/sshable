@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::control::ControlPath;
+use crate::store::Store;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -16,6 +17,9 @@ pub struct Settings {
     pub control_path: ControlPath,
     /// What enabled connections do while the store is locked (#14).
     pub while_locked: WhileLocked,
+    /// The store file Open Store picked (#20), absolute; unset means [`Store::path`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub store: Option<PathBuf>,
 }
 
 /// What enabled connections do while the store is locked (#14). The default is the owner's
@@ -43,11 +47,22 @@ impl Settings {
 
     /// Reads the settings, or the defaults when the file does not exist yet.
     pub fn load(path: &Path) -> io::Result<Self> {
-        match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(error),
+        let settings: Self = match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => return Err(error),
+        };
+        if settings.store.as_deref().is_some_and(Path::is_relative) {
+            return Err(io::Error::other(
+                "The store path in settings.json must be absolute.",
+            ));
         }
+        Ok(settings)
+    }
+
+    /// The store file to open: the one Open Store picked, or the default.
+    pub fn store_path(&self) -> Option<PathBuf> {
+        self.store.clone().or_else(Store::path)
     }
 
     /// Writes the settings through a temporary file and a rename, so a crash never leaves half a
@@ -89,13 +104,28 @@ mod tests {
         let settings = Settings {
             control_path: ControlPath::new("/run/user/1000/ssh/%C").expect("valid"),
             while_locked: WhileLocked::CloseAll,
+            store: Some(PathBuf::from("/media/usb/store.sshable")),
         };
         settings.save(&path).expect("saved");
         assert_eq!(
             fs::read_to_string(&path).expect("written"),
-            "{\n  \"controlPath\": \"/run/user/1000/ssh/%C\",\n  \"whileLocked\": \"closeAll\"\n}"
+            "{\n  \"controlPath\": \"/run/user/1000/ssh/%C\",\n  \"whileLocked\": \"closeAll\",\n  \"store\": \"/media/usb/store.sshable\"\n}"
+        );
+        assert_eq!(
+            settings.store_path(),
+            Some(PathBuf::from("/media/usb/store.sshable"))
         );
         assert_eq!(Settings::load(&path).expect("loaded"), settings);
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn refuses_a_relative_store_path() {
+        let root = scratch("relative-store");
+        let path = root.join("settings.json");
+        fs::create_dir_all(&root).expect("created");
+        fs::write(&path, r#"{"store":"store.sshable"}"#).expect("written");
+        assert!(Settings::load(&path).is_err());
         fs::remove_dir_all(root).expect("cleanup");
     }
 

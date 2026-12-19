@@ -1,0 +1,27 @@
+# Moving the Store
+
+The store is one encrypted file ([ADR-002](adr/002-encrypted-store.md)): every host, credential, key and pinned host key is inside it, and nothing machine-specific is. Copying that file is all it takes to use the same hosts on another computer (#20).
+
+## Export
+
+`Store::export` writes a copy of the store file, as last saved, to a path the person picks. It works while the store is locked, since the copy stays encrypted. The copy is `0600` and written atomically. It refuses the store's own path and its own files (`.previous`, `.lock`), so an export never replaces the live store.
+
+The copy is a separate store from then on: nothing syncs, and changes on either machine stay there. The window says so when exporting (#19). Both copies keep the same store id, so a machine that already opened a newer epoch of the store refuses an older copy until the person chooses Open Anyway ([ADR-002](adr/002-encrypted-store.md)).
+
+## Open Store
+
+On the other computer the person picks the copied file. SSHable opens it with `Store::open` and remembers the path in `settings.json` (`store`, an absolute path; unset means the default `$XDG_DATA_HOME/sshable/store.sshable`). `Settings::store_path` returns the file to open at start.
+
+The copy unlocks with the same password. Hardware keys (#15) work on any machine, because the unlock comes from the key itself. Hosts do not ask for trust again: their accepted host keys are in the file.
+
+## Stays on Each Machine
+
+| Kept outside the file | Where |
+| --- | --- |
+| Control path pattern, `whileLocked`, the store's path | `settings.json` under `$XDG_CONFIG_HOME/sshable/` |
+| The newest epoch seen of each store, for the rollback check | `seen.json` under `$XDG_STATE_HOME/sshable/` |
+| Broker, agent and test sockets | `$XDG_RUNTIME_DIR/sshable` |
+
+## Tests
+
+`packages/native/src/store/tests.rs` exports a store, opens the copy with other data and state folders, and checks that it holds the hosts with their host keys, no path of the first machine, and none of the first machine's later changes. `an_exported_store_connects_on_another_machine` in `apps/dap/tests/connect.rs` does the same against the test `sshd` and enables the moved host with the host key pinned before the export.
