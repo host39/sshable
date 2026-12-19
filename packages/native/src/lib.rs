@@ -1,17 +1,22 @@
 //! Shared Rust for the SSHable desktop app (`packages/native/README.md`): the setup the shell runs
-//! (logging, the main window, process hardening), per-machine settings, control sockets and the
-//! encrypted store. Platform code stays in
+//! (logging, the main window, process hardening), per-machine settings, control sockets, the
+//! encrypted store with its hosts and keys, and host key scans. Platform code stays in
 //! `apps/dap`; this package never depends on an app.
 
 mod control;
 mod harden;
+mod scan;
 mod settings;
 mod store;
 
 pub use crate::control::{ControlError, ControlPath, Target, too_long};
 pub use crate::harden::harden;
+pub use crate::scan::{HostKey, scan};
 pub use crate::settings::{Settings, WhileLocked};
-pub use crate::store::{Body, Cost, Host, Seen, Store, StoreError};
+pub use crate::store::{
+    Body, Change, Cost, Host, HostInput, HostSummary, Key, KeyInput, KeyKind, KeySummary, KeyType,
+    QuickSecret, SecretInput, Seen, Store, StoreError, Totp, TotpAlgorithm, fingerprint,
+};
 
 use tauri::{AppHandle, Manager, Runtime};
 use tracing_subscriber::EnvFilter;

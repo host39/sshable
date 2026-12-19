@@ -1,5 +1,5 @@
 //! The decrypted store body (ADR-002): one JSON document, padded with zeros to a size class so the
-//! file reveals only a coarse size. Wiped from memory when dropped. Host fields grow in #16.
+//! file reveals only a coarse size. Wiped from memory when dropped.
 
 use std::fmt;
 use std::io;
@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::store::error::StoreError;
+use crate::store::host::Host;
+use crate::store::key::Key;
 
 /// The smallest padded body: 64 KiB.
 pub const MIN_SIZE: usize = 64 * 1024;
@@ -15,17 +17,8 @@ pub const MIN_SIZE: usize = 64 * 1024;
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Body {
-    #[serde(default)]
     pub hosts: Vec<Host>,
-}
-
-/// A host as #16 will grow it. Private: never logged (`structured-logging`).
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Host {
-    pub name: String,
-    pub address: String,
-    pub user: String,
+    pub keys: Vec<Key>,
 }
 
 impl fmt::Debug for Body {
@@ -33,13 +26,8 @@ impl fmt::Debug for Body {
         formatter
             .debug_struct("Body")
             .field("hosts", &self.hosts.len())
+            .field("keys", &self.keys.len())
             .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Debug for Host {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("Host").finish_non_exhaustive()
     }
 }
 
@@ -94,15 +82,23 @@ mod tests {
     fn pads_to_a_size_class_and_reads_back() {
         let body = Body {
             hosts: vec![Host {
+                id: "h1".to_owned(),
                 name: "nas".to_owned(),
                 address: "192.0.2.10".to_owned(),
+                port: 22,
                 user: "admin".to_owned(),
+                password: Some("hunter2".to_owned()),
+                totp: None,
+                key: None,
+                secrets: Vec::new(),
+                host_keys: Vec::new(),
             }],
+            keys: Vec::new(),
         };
         let plain = body.pad().expect("padded");
         assert_eq!(plain.len(), MIN_SIZE);
         assert_eq!(Body::unpad(&plain).expect("read"), body);
-        assert_eq!(format!("{body:?}"), "Body { hosts: 1, .. }");
+        assert_eq!(format!("{body:?}"), "Body { hosts: 1, keys: 0, .. }");
     }
 
     #[test]

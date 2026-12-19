@@ -2,6 +2,8 @@ use super::*;
 
 use std::os::unix::fs::PermissionsExt;
 
+use zeroize::Zeroizing;
+
 const PASSWORD: &str = "correct horse battery staple";
 const OTHER: &str = "tr0ub4dor and three more words";
 
@@ -44,10 +46,22 @@ impl Drop for Scratch {
 fn homelab() -> Body {
     Body {
         hosts: vec![Host {
+            id: "host-1".to_owned(),
             name: "nas-garage".to_owned(),
             address: "198.51.100.23".to_owned(),
+            port: 22,
             user: "alice-ops".to_owned(),
+            password: Some("garage door 451".to_owned()),
+            totp: None,
+            key: None,
+            secrets: vec![QuickSecret {
+                id: "secret-1".to_owned(),
+                name: "root password".to_owned(),
+                value: "s3cret-root".to_owned(),
+            }],
+            host_keys: Vec::new(),
         }],
+        keys: Vec::new(),
     }
 }
 
@@ -159,7 +173,16 @@ fn the_file_names_no_host_and_hides_the_size() {
     store.change_password(PASSWORD, OTHER).expect("changed");
     for path in [scratch.store(), sibling(&scratch.store(), ".previous")] {
         let bytes = fs::read(&path).expect("file");
-        for secret in ["nas-garage", "198.51.100.23", "alice-ops", PASSWORD, OTHER] {
+        for secret in [
+            "nas-garage",
+            "198.51.100.23",
+            "alice-ops",
+            "garage door 451",
+            "root password",
+            "s3cret-root",
+            PASSWORD,
+            OTHER,
+        ] {
             assert!(
                 !bytes
                     .windows(secret.len())
@@ -240,4 +263,322 @@ fn another_format_is_refused_before_unlocking() {
     fs::write(scratch.store(), b"not json").expect("written");
     let error = Store::open(&scratch.store(), scratch.seen(), CHEAP).err();
     assert!(matches!(error, Some(StoreError::Format)));
+}
+
+/// RFC 6238's SHA-1 test secret.
+const TOTP_SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+/// An Ed25519 key that opens with [`KEY_PASSPHRASE`], made for these tests only.
+const LOCKED_KEY: &str = include_str!("../../tests/fixtures/ed25519-passphrase");
+const KEY_PASSPHRASE: &str = "open sesame";
+const HOST_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICY97hskNLsrWumY0W4NZjWIgUMCqgsBSYDzZO413CPG";
+
+fn secret(text: &str) -> Zeroizing<String> {
+    Zeroizing::new(text.to_owned())
+}
+
+fn input(name: &str) -> HostInput {
+    HostInput {
+        name: name.to_owned(),
+        address: "192.0.2.40".to_owned(),
+        port: 22,
+        user: "admin".to_owned(),
+        ..HostInput::default()
+    }
+}
+
+fn import(name: &str, passphrase: Option<&str>) -> KeyInput {
+    KeyInput::Import {
+        name: name.to_owned(),
+        private: secret(LOCKED_KEY),
+        passphrase: passphrase.map(secret),
+    }
+}
+
+#[test]
+fn a_password_and_totp_host_survives_a_reopen_without_showing_its_secrets() {
+    let scratch = Scratch::new("totp-host");
+    let mut store = scratch.create();
+    let id = store
+        .add_host(&HostInput {
+            port: 2222,
+            password: Change::Set(secret("pa55word-in-store")),
+            totp: Change::Set(secret(&format!(
+                "otpauth://totp/Lab:admin?secret={TOTP_SECRET}&issuer=Lab"
+            ))),
+            host_keys: vec![format!("{HOST_KEY} root@nas")],
+            ..input("pihole")
+        })
+        .expect("added");
+    drop(store);
+
+    let mut store = scratch.open();
+    store.unlock(PASSWORD).expect("unlocked");
+    let host = store.body().expect("open").host(&id).expect("stored");
+    assert_eq!(host.password.as_deref(), Some("pa55word-in-store"));
+    assert_eq!(host.totp.as_ref().expect("totp").secret, TOTP_SECRET);
+    assert_eq!(host.host_keys, [HOST_KEY]);
+    let summary = store.hosts().expect("listed");
+    assert_eq!(summary.len(), 1);
+    assert_eq!(
+        (summary[0].port, summary[0].password, summary[0].totp),
+        (2222, true, true)
+    );
+    assert_eq!(
+        summary[0].host_keys,
+        ["SHA256:uqYX672kPzEKRD/Qynu7TLdnCUlNd1eJyjOI26benEQ"]
+    );
+    let listed = format!("{summary:?}");
+    assert!(!listed.contains("pa55word") && !listed.contains(TOTP_SECRET));
+    let bytes = fs::read(scratch.store()).expect("file");
+    for text in ["pihole", "pa55word-in-store", TOTP_SECRET] {
+        assert!(
+            !bytes
+                .windows(text.len())
+                .any(|window| window == text.as_bytes())
+        );
+    }
+}
+
+#[test]
+fn a_key_with_a_passphrase_needs_the_right_one() {
+    let scratch = Scratch::new("key-passphrase");
+    let mut store = scratch.create();
+    for wrong in [None, Some("not it")] {
+        assert!(matches!(
+            store.add_key(&import("laptop", wrong)),
+            Err(StoreError::Invalid(_))
+        ));
+    }
+    let key = store
+        .add_key(&import("laptop", Some(KEY_PASSPHRASE)))
+        .expect("imported");
+    let id = store
+        .add_host(&HostInput {
+            key: Some(key.clone()),
+            ..input("router")
+        })
+        .expect("added");
+    let Some(KeyKind::Openssh { passphrase, .. }) = store
+        .body()
+        .expect("open")
+        .keys
+        .first()
+        .map(|key| key.kind.clone())
+    else {
+        panic!("an OpenSSH key");
+    };
+    assert_eq!(passphrase.as_deref(), Some(KEY_PASSPHRASE));
+    let keys = store.keys().expect("listed");
+    assert_eq!(keys[0].kind, KeyType::File);
+    assert!(keys[0].public.starts_with("ssh-ed25519 ") && keys[0].public.ends_with(" laptop"));
+    assert_eq!(
+        store.hosts().expect("listed")[0].key.as_deref(),
+        Some(key.as_str())
+    );
+
+    assert!(matches!(store.remove_key(&key), Err(StoreError::InUse)));
+    store.remove_host(&id).expect("removed");
+    store.remove_key(&key).expect("removed");
+    assert!(store.keys().expect("listed").is_empty());
+}
+
+#[test]
+fn a_generated_key_shows_its_public_key_and_every_factor_combines() {
+    let scratch = Scratch::new("generated");
+    let mut store = scratch.create();
+    let key = store
+        .add_key(&KeyInput::Generate {
+            name: "homelab".to_owned(),
+        })
+        .expect("generated");
+    let token = store
+        .add_key(&KeyInput::Pkcs11 {
+            name: "yubikey piv".to_owned(),
+            provider: "/usr/lib/x86_64-linux-gnu/libykcs11.so".to_owned(),
+            public: format!("{HOST_KEY} piv"),
+            pin: Some(secret("123456")),
+        })
+        .expect("added");
+    let keys = store.keys().expect("listed");
+    assert!(keys[0].public.starts_with("ssh-ed25519 ") && keys[0].public.ends_with(" homelab"));
+    assert_eq!(keys[1].kind, KeyType::Pkcs11);
+    assert_ne!(keys[0].fingerprint, keys[1].fingerprint);
+
+    store
+        .add_host(&HostInput {
+            password: Change::Set(secret("pw")),
+            totp: Change::Set(secret(TOTP_SECRET)),
+            key: Some(key),
+            ..input("bastion")
+        })
+        .expect("key, password and TOTP");
+    store
+        .add_host(&HostInput {
+            key: Some(token),
+            ..input("vault")
+        })
+        .expect("token");
+    store.add_host(&input("open")).expect("no credentials");
+    assert!(matches!(
+        store.add_host(&HostInput {
+            key: Some("missing".to_owned()),
+            ..input("lost")
+        }),
+        Err(StoreError::NotFound)
+    ));
+    assert!(matches!(
+        store.add_key(&KeyInput::Generate {
+            name: "homelab".to_owned()
+        }),
+        Err(StoreError::Invalid(_))
+    ));
+}
+
+#[test]
+fn edits_keep_clear_or_replace_each_secret() {
+    let scratch = Scratch::new("edit");
+    let mut store = scratch.create();
+    let id = store
+        .add_host(&HostInput {
+            password: Change::Set(secret("first")),
+            totp: Change::Set(secret(TOTP_SECRET)),
+            secrets: vec![
+                SecretInput {
+                    name: "root".to_owned(),
+                    value: Some(secret("root-value")),
+                    ..SecretInput::default()
+                },
+                SecretInput {
+                    name: "db".to_owned(),
+                    value: Some(secret("db-value")),
+                    ..SecretInput::default()
+                },
+            ],
+            ..input("nas")
+        })
+        .expect("added");
+    let root = store.hosts().expect("listed")[0].secrets[0].0.clone();
+
+    store
+        .edit_host(
+            &id,
+            &HostInput {
+                address: "nas.lan".to_owned(),
+                totp: Change::Clear,
+                secrets: vec![SecretInput {
+                    id: Some(root.clone()),
+                    name: "root password".to_owned(),
+                    value: None,
+                }],
+                ..input("nas renamed")
+            },
+        )
+        .expect("edited");
+    let host = store
+        .body()
+        .expect("open")
+        .host(&id)
+        .expect("stored")
+        .clone();
+    assert_eq!(
+        (host.name.as_str(), host.address.as_str()),
+        ("nas renamed", "nas.lan")
+    );
+    assert_eq!(host.password.as_deref(), Some("first"));
+    assert!(host.totp.is_none());
+    assert_eq!(host.secrets.len(), 1);
+    assert_eq!(
+        (
+            host.secrets[0].id.as_str(),
+            host.secrets[0].name.as_str(),
+            host.secrets[0].value.as_str()
+        ),
+        (root.as_str(), "root password", "root-value")
+    );
+
+    store
+        .edit_host(
+            &id,
+            &HostInput {
+                password: Change::Set(secret("second")),
+                ..input("nas renamed")
+            },
+        )
+        .expect("edited");
+    let host = store
+        .body()
+        .expect("open")
+        .host(&id)
+        .expect("stored")
+        .clone();
+    assert_eq!(host.password.as_deref(), Some("second"));
+    assert!(host.secrets.is_empty());
+
+    let unknown = HostInput {
+        secrets: vec![SecretInput {
+            id: Some("not-a-secret".to_owned()),
+            name: "x".to_owned(),
+            value: None,
+        }],
+        ..input("nas renamed")
+    };
+    assert!(matches!(
+        store.edit_host(&id, &unknown),
+        Err(StoreError::NotFound)
+    ));
+    assert!(matches!(
+        store.edit_host("not-a-host", &input("x")),
+        Err(StoreError::NotFound)
+    ));
+}
+
+#[test]
+fn bad_input_and_a_locked_store_change_nothing() {
+    let scratch = Scratch::new("refused");
+    let mut store = scratch.create();
+    store.add_host(&input("nas")).expect("added");
+    for bad in [
+        input("nas"),
+        input(" "),
+        HostInput {
+            port: 0,
+            ..input("other")
+        },
+        HostInput {
+            address: "-oProxyCommand=sh".to_owned(),
+            ..input("other")
+        },
+        HostInput {
+            password: Change::Set(secret("")),
+            ..input("other")
+        },
+        HostInput {
+            host_keys: vec!["not a key".to_owned()],
+            ..input("other")
+        },
+        HostInput {
+            secrets: vec![
+                SecretInput {
+                    name: "a".to_owned(),
+                    value: Some(secret("1")),
+                    ..SecretInput::default()
+                },
+                SecretInput {
+                    name: "a".to_owned(),
+                    value: Some(secret("2")),
+                    ..SecretInput::default()
+                },
+            ],
+            ..input("other")
+        },
+    ] {
+        assert!(matches!(store.add_host(&bad), Err(StoreError::Invalid(_))));
+    }
+    assert_eq!(store.hosts().expect("listed").len(), 1);
+    store.lock();
+    assert!(matches!(
+        store.add_host(&input("other")),
+        Err(StoreError::Locked)
+    ));
 }
