@@ -70,7 +70,8 @@ install -m 600 -o "${owner}" "${token}" "${copy}"
 sudo -u "${owner}" softhsm2-util --import "${copy}" --token sshable-test --label sshable --id 01 --pin 1234 >/dev/null
 rm -f "${copy}"
 
-# sshd names its PAM service after the program, so a link gets a service of its own.
+# Before OpenSSH 9.8 sshd names its PAM service after the program, so a link gets a service of its
+# own; newer versions take PAMServiceName (below).
 ln -sf "$(command -v sshd || echo /usr/sbin/sshd)" /usr/local/sbin/sshable-sshd
 cat >/etc/pam.d/sshable-sshd <<'PAM'
 auth required pam_unix.so
@@ -96,10 +97,13 @@ Match User sshable-key,sshable-token
 CONFIG
 
 # OpenSSH 9.8 and newer refuse an address for a while after failed sign-ins, which the failure
-# tests cause on purpose.
-if /usr/local/sbin/sshable-sshd -t -f /etc/ssh/sshable-sshd_config -o PerSourcePenalties=no 2>/dev/null; then
-  sed -i '1i PerSourcePenalties no' /etc/ssh/sshable-sshd_config
-fi
+# tests cause on purpose, and name the PAM service in the configuration instead of after the
+# program (sshd-session).
+for option in "PerSourcePenalties no" "PAMServiceName sshable-sshd"; do
+  if /usr/local/sbin/sshable-sshd -t -f /etc/ssh/sshable-sshd_config -o "${option/ /=}" 2>/dev/null; then
+    sed -i "1i ${option}" /etc/ssh/sshable-sshd_config
+  fi
+done
 
 mkdir -p /run/sshd
 if [[ -f /run/sshable-sshd.pid ]]; then
