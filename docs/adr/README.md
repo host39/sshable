@@ -13,5 +13,4 @@ To add a new ADR:
 | ADR | Decision |
 | --- | --- |
 | [001](./001-connection-engine.md) | System OpenSSH holds the connection as control master; SSHable answers its prompts through askpass, a private agent and `KnownHostsCommand`; Tauri 2 stack confirmed (#10) |
-
-ADR-002 (store format, #11) comes next.
+| [002](./002-encrypted-store.md) | One encrypted store file on RSAuth's vault, kept offline: password and hardware key slots, Argon2id at 128 MiB, one padded sealed body, atomic writes, rollback memory per machine (#11) |
