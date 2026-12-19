@@ -1,0 +1,361 @@
+//! The answering side of a sign-in (ADR-001): one Unix socket in SSHable's runtime folder that the
+//! askpass and `KnownHostsCommand` helper asks. It answers only processes of the user whose parent
+//! (or grandparent) is a master SSHable started, and only with that master's secrets.
+//!
+//! Prompts are matched by their text, never their position, and each secret is given once per
+//! sign-in: a second password prompt means the password was wrong, so SSHable stops instead of
+//! retrying into a lockout.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use zeroize::Zeroizing;
+
+use crate::store::Totp;
+
+/// The longest request a helper may send: a prompt, in bytes.
+const REQUEST_LIMIT: u64 = 4096;
+/// The longest prompt text kept for the person when SSHable refuses it, in characters.
+const PROMPT_LENGTH: usize = 200;
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The secrets one master may be given, wiped when its sign-in ends.
+pub(crate) struct Session {
+    pub password: Option<Zeroizing<String>>,
+    pub totp: Option<Zeroizing<Totp>>,
+    pub pin: Option<Zeroizing<String>>,
+    /// The pinned host keys, served to `KnownHostsCommand`.
+    pub host_keys: Vec<String>,
+    pub notes: Notes,
+}
+
+/// What happened during a sign-in, for the reason shown when it fails.
+#[derive(Debug, Default)]
+pub(crate) struct Notes {
+    pub passwords: u8,
+    pub codes: u8,
+    pub pins: u8,
+    /// The text of a prompt SSHable did not answer.
+    pub refused: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Prompt {
+    Password,
+    Code,
+    Pin,
+    Unknown,
+}
+
+pub(crate) struct Broker {
+    path: PathBuf,
+    shared: Arc<Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+struct Shared {
+    /// Sessions by the master's process id.
+    sessions: Mutex<HashMap<u32, Session>>,
+    stop: AtomicBool,
+}
+
+impl Broker {
+    /// Listens on `broker.sock` in `directory`, which must be private to the user.
+    pub fn start(directory: &Path) -> io::Result<Self> {
+        let path = directory.join("broker.sock");
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let listener = UnixListener::bind(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        let shared = Arc::new(Shared {
+            sessions: Mutex::new(HashMap::new()),
+            stop: AtomicBool::new(false),
+        });
+        let serving = Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .name("sshable-broker".to_owned())
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    if serving.stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if let Err(error) = stream.and_then(|stream| serving.serve(stream)) {
+                        tracing::warn!(error = %error, "native.broker.request.failed");
+                    }
+                }
+            })?;
+        Ok(Self {
+            path,
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Starts `command` and registers its secrets under its process id before any helper can ask.
+    pub fn spawn(&self, command: &mut Command, session: Session) -> io::Result<Child> {
+        let mut sessions = self.shared.sessions();
+        let child = command.spawn()?;
+        sessions.insert(child.id(), session);
+        Ok(child)
+    }
+
+    /// Ends the sign-in of master `pid`: its secrets are wiped and its notes returned.
+    pub fn finish(&self, pid: u32) -> Notes {
+        self.shared
+            .sessions()
+            .remove(&pid)
+            .map(|session| session.notes)
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for Broker {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+        // Wakes the blocking accept so the thread sees the flag.
+        drop(UnixStream::connect(&self.path));
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = fs::remove_file(&self.path);
+        self.shared.sessions().clear();
+    }
+}
+
+impl Shared {
+    fn sessions(&self) -> MutexGuard<'_, HashMap<u32, Session>> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn serve(&self, mut stream: UnixStream) -> io::Result<()> {
+        if self.stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        stream.set_read_timeout(Some(TIMEOUT))?;
+        stream.set_write_timeout(Some(TIMEOUT))?;
+        let peer = rustix::net::sockopt::socket_peercred(&stream)?;
+        let mut request = Zeroizing::new(Vec::new());
+        (&mut stream)
+            .take(REQUEST_LIMIT)
+            .read_to_end(&mut request)?;
+        let request = String::from_utf8_lossy(&request);
+        let (kind, prompt) = request.split_once('\n').unwrap_or((&request, ""));
+        let answer = {
+            let mut sessions = self.sessions();
+            let pid = peer.pid.as_raw_nonzero().get().unsigned_abs();
+            let parent = parent_of(pid);
+            let master = [parent, parent.and_then(parent_of)]
+                .into_iter()
+                .flatten()
+                .find(|master| sessions.contains_key(master));
+            match master {
+                Some(master) if peer.uid == rustix::process::geteuid() => sessions
+                    .get_mut(&master)
+                    .and_then(|session| session.answer(kind, prompt)),
+                _ => {
+                    tracing::warn!("native.broker.peer.refused");
+                    None
+                }
+            }
+        };
+        if let Some(answer) = answer {
+            stream.write_all(answer.as_bytes())?;
+        }
+        Ok(())
+    }
+}
+
+impl Session {
+    fn answer(&mut self, kind: &str, prompt: &str) -> Option<Zeroizing<String>> {
+        if kind == "known" {
+            let mut lines = Zeroizing::new(String::new());
+            for key in &self.host_keys {
+                // One master asks only for its own host, so any name matches.
+                lines.push_str("* ");
+                lines.push_str(key);
+                lines.push('\n');
+            }
+            return Some(lines);
+        }
+        if kind != "ask" {
+            return None;
+        }
+        let answer = match classify(prompt) {
+            Prompt::Password => once(&mut self.notes.passwords, self.password.clone()),
+            Prompt::Pin => once(&mut self.notes.pins, self.pin.clone()),
+            Prompt::Code => once(
+                &mut self.notes.codes,
+                self.totp.as_ref().map(|totp| totp.code(now())),
+            ),
+            Prompt::Unknown => None,
+        };
+        if answer.is_none() && self.notes.refused.is_none() {
+            self.notes.refused = Some(prompt.trim().chars().take(PROMPT_LENGTH).collect());
+        }
+        answer
+    }
+}
+
+/// Gives `secret` the first time only. Counts asks for a secret the host has, so a second one
+/// means the first answer was wrong; a missing secret is a refused prompt instead.
+fn once(count: &mut u8, secret: Option<Zeroizing<String>>) -> Option<Zeroizing<String>> {
+    let secret = secret?;
+    *count = count.saturating_add(1);
+    (*count == 1).then_some(secret)
+}
+
+/// Sorts a prompt by its words. Passphrase and new password prompts are never answered: the
+/// passphrase stays inside SSHable and SSHable never changes a password.
+fn classify(prompt: &str) -> Prompt {
+    let lower = question(prompt).to_lowercase();
+    if lower.contains("enter pin for") {
+        Prompt::Pin
+    } else if lower.contains("passphrase") || lower.contains("new password") {
+        Prompt::Unknown
+    } else if ["verification code", "one-time", "otp", "token"]
+        .iter()
+        .any(|word| lower.contains(word))
+    {
+        Prompt::Code
+    } else if lower.contains("password") {
+        Prompt::Password
+    } else if lower.contains("code") {
+        Prompt::Code
+    } else {
+        Prompt::Unknown
+    }
+}
+
+/// The prompt without the user and host `ssh` names in it (`(alice@nas) Password: `,
+/// `alice@nas's password: `), so a user called `totp` never turns a password prompt into a code
+/// prompt.
+fn question(prompt: &str) -> &str {
+    let prompt = prompt.trim_start();
+    if prompt.starts_with('(')
+        && let Some((_, rest)) = prompt.split_once(") ")
+    {
+        return rest;
+    }
+    match prompt.split_once('@') {
+        Some((_, rest)) => rest.rsplit_once("'s ").map_or(prompt, |(_, rest)| rest),
+        None => prompt,
+    }
+}
+
+/// The parent process id from `/proc/<pid>/stat`.
+fn parent_of(pid: u32) -> Option<u32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name may hold spaces and parentheses; the fields after its last `)` do not.
+    let (_, fields) = stat.rsplit_once(')')?;
+    fields.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session() -> Session {
+        Session {
+            password: Some(Zeroizing::new("hunter2".to_owned())),
+            totp: Some(Zeroizing::new(
+                Totp::parse("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").expect("totp"),
+            )),
+            pin: None,
+            host_keys: vec!["ssh-ed25519 AAAA".to_owned()],
+            notes: Notes::default(),
+        }
+    }
+
+    #[test]
+    fn sorts_prompts_by_their_words() {
+        for (prompt, kind) in [
+            ("(alice@nas) Password: ", Prompt::Password),
+            ("alice@192.0.2.4's password: ", Prompt::Password),
+            ("Password for alice@nas: ", Prompt::Password),
+            ("(alice@nas) Verification code: ", Prompt::Code),
+            ("(totp@otp.lan) Password: ", Prompt::Password),
+            ("token@otp.lan's password: ", Prompt::Password),
+            ("(otp@nas) Verification code: ", Prompt::Code),
+            ("One-time password (OATH) for `alice': ", Prompt::Code),
+            ("Enter OTP: ", Prompt::Code),
+            ("Token: ", Prompt::Code),
+            ("Enter PIN for 'SoftHSM token': ", Prompt::Pin),
+            (
+                "Enter passphrase for key '/home/alice/.ssh/id_ed25519': ",
+                Prompt::Unknown,
+            ),
+            ("New password: ", Prompt::Unknown),
+            (
+                "Are you sure you want to continue connecting (yes/no/[fingerprint])? ",
+                Prompt::Unknown,
+            ),
+        ] {
+            assert_eq!(classify(prompt), kind, "{prompt}");
+        }
+    }
+
+    #[test]
+    fn answers_each_secret_once() {
+        let mut session = session();
+        let password = session.answer("ask", "Password: ").expect("password");
+        assert_eq!(password.as_str(), "hunter2");
+        let code = session.answer("ask", "Verification code: ").expect("code");
+        assert_eq!(code.len(), 6);
+        assert!(session.answer("ask", "Password: ").is_none());
+        assert_eq!(session.notes.passwords, 2);
+        assert!(session.notes.refused.is_some());
+    }
+
+    #[test]
+    fn refuses_unknown_prompts_and_keeps_their_text() {
+        let mut session = session();
+        assert!(
+            session
+                .answer("ask", "Enter passphrase for key: ")
+                .is_none()
+        );
+        assert!(session.answer("ask", "PIN: ").is_none());
+        assert_eq!(
+            session.notes.refused.as_deref(),
+            Some("Enter passphrase for key:")
+        );
+        assert!(session.answer("other", "").is_none());
+    }
+
+    #[test]
+    fn serves_the_pinned_host_keys() {
+        let mut session = session();
+        let known = session.answer("known", "").expect("lines");
+        assert_eq!(known.as_str(), "* ssh-ed25519 AAAA\n");
+    }
+
+    #[test]
+    fn reads_the_parent_process() {
+        let me = std::process::id();
+        let expected =
+            rustix::process::getppid().map(|pid| pid.as_raw_nonzero().get().unsigned_abs());
+        assert_eq!(parent_of(me), expected);
+    }
+}

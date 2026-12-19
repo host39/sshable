@@ -582,3 +582,31 @@ fn bad_input_and_a_locked_store_change_nothing() {
         Err(StoreError::Locked)
     ));
 }
+
+/// RFC 6238 appendix B, with its SHA-1, SHA-256 and SHA-512 secrets and 8 digits.
+#[test]
+fn totp_codes_match_the_rfc_vectors() {
+    let totp = |secret: &[u8], algorithm| Totp {
+        secret: data_encoding::BASE32_NOPAD.encode(secret),
+        algorithm,
+        digits: 8,
+        period: 30,
+    };
+    let sha1 = totp(b"12345678901234567890", TotpAlgorithm::Sha1);
+    let sha256 = totp(b"12345678901234567890123456789012", TotpAlgorithm::Sha256);
+    let sha512 = totp(
+        b"1234567890123456789012345678901234567890123456789012345678901234",
+        TotpAlgorithm::Sha512,
+    );
+    for (now, codes) in [
+        (59, ["94287082", "46119246", "90693936"]),
+        (1_111_111_109, ["07081804", "68084774", "25091201"]),
+        (20_000_000_000, ["65353130", "77737706", "47863826"]),
+    ] {
+        assert_eq!(*sha1.code(now), codes[0]);
+        assert_eq!(*sha256.code(now), codes[1]);
+        assert_eq!(*sha512.code(now), codes[2]);
+    }
+    let six = Totp::parse(TOTP_SECRET).expect("parsed");
+    assert_eq!(*six.code(59), "287082");
+}

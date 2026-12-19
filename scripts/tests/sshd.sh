@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# A throwaway sshd on 127.0.0.1:2222 for the connection tests (#17, `apps/dap/tests/connect.rs`).
+# Run as root on a disposable machine or CI runner: it adds three users and a PAM service.
+#
+#   sshable-pw    password (keyboard-interactive)
+#   sshable-totp  password, then a TOTP code (pam_google_authenticator)
+#   sshable-key   the passphrase-protected test key in packages/native/tests/fixtures
+#   sshable-token the P-256 test key the tests import into a SoftHSM token (PKCS#11)
+#
+# Needs openssh-server, libpam-google-authenticator, openssl and softhsm2. Stop it with
+# `kill "$(cat /run/sshable-sshd.pid)"`.
+set -euo pipefail
+
+if [[ ${EUID} -ne 0 ]]; then
+  echo "Run as root: sudo bash $0" >&2
+  exit 1
+fi
+
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+port="${SSHABLE_TEST_PORT:-2222}"
+password="sshable test password"
+# RFC 6238's SHA-1 test secret, as in the tests.
+totp="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+fixture="${root}/packages/native/tests/fixtures/ed25519-passphrase"
+token="${root}/packages/native/tests/fixtures/p256-token.pem"
+
+for user in sshable-pw sshable-totp sshable-key sshable-token; do
+  id "${user}" >/dev/null 2>&1 || useradd --create-home --shell /bin/sh "${user}"
+  echo "${user}:${password}" | chpasswd
+done
+
+home="$(getent passwd sshable-totp | cut -d: -f6)"
+printf '%s\n" WINDOW_SIZE 3\n" TOTP_AUTH\n' "${totp}" >"${home}/.google_authenticator"
+chown sshable-totp: "${home}/.google_authenticator"
+chmod 400 "${home}/.google_authenticator"
+
+home="$(getent passwd sshable-key | cut -d: -f6)"
+install -d -m 700 -o sshable-key -g sshable-key "${home}/.ssh"
+# ssh-keygen reads only private key files no one else can read; git checks them out 0644.
+copy="$(mktemp)"
+install -m 600 "${fixture}" "${copy}"
+ssh-keygen -y -P "open sesame" -f "${copy}" >"${home}/.ssh/authorized_keys"
+rm -f "${copy}"
+chown sshable-key: "${home}/.ssh/authorized_keys"
+chmod 600 "${home}/.ssh/authorized_keys"
+
+home="$(getent passwd sshable-token | cut -d: -f6)"
+install -d -m 700 -o sshable-token -g sshable-token "${home}/.ssh"
+copy="$(mktemp)"
+openssl pkey -in "${token}" -out "${copy}"
+chmod 600 "${copy}"
+ssh-keygen -y -f "${copy}" >"${home}/.ssh/authorized_keys"
+rm -f "${copy}"
+chown sshable-token: "${home}/.ssh/authorized_keys"
+chmod 600 "${home}/.ssh/authorized_keys"
+
+# The token: SoftHSM's default token folder, handed to the user who ran sudo, holds a token
+# "sshable-test" (PIN 1234) with the P-256 test key.
+owner="${SUDO_USER:-root}"
+tokens=/var/lib/softhsm/tokens
+install -d -m 700 -o "${owner}" "${tokens}"
+find "${tokens}" -mindepth 1 -delete
+sudo -u "${owner}" softhsm2-util --init-token --free --label sshable-test --pin 1234 --so-pin 12345678 >/dev/null
+sudo -u "${owner}" softhsm2-util --import "${token}" --token sshable-test --label sshable --id 01 --pin 1234 >/dev/null
+
+# sshd names its PAM service after the program, so a link gets a service of its own.
+ln -sf "$(command -v sshd || echo /usr/sbin/sshd)" /usr/local/sbin/sshable-sshd
+cat >/etc/pam.d/sshable-sshd <<'PAM'
+auth required pam_unix.so
+auth required pam_google_authenticator.so nullok
+account include common-account
+session include common-session
+PAM
+
+hostkey=/etc/ssh/sshable_host_ed25519_key
+[[ -f ${hostkey} ]] || ssh-keygen -q -t ed25519 -N "" -f "${hostkey}"
+cat >/etc/ssh/sshable-sshd_config <<CONFIG
+ListenAddress 127.0.0.1
+Port ${port}
+HostKey ${hostkey}
+PidFile /run/sshable-sshd.pid
+UsePAM yes
+KbdInteractiveAuthentication yes
+PasswordAuthentication no
+PubkeyAuthentication yes
+AuthenticationMethods keyboard-interactive
+Match User sshable-key,sshable-token
+  AuthenticationMethods publickey
+CONFIG
+
+mkdir -p /run/sshd
+if [[ -f /run/sshable-sshd.pid ]]; then
+  kill "$(cat /run/sshable-sshd.pid)" 2>/dev/null || true
+  sleep 1
+fi
+/usr/local/sbin/sshable-sshd -f /etc/ssh/sshable-sshd_config
+echo "sshd listens on 127.0.0.1:${port}"

@@ -178,7 +178,7 @@ impl ControlPath {
     }
 
     /// `ssh` with the master's connection options and none of the person's configuration.
-    fn ssh(&self, target: &Target, extra: &[&str]) -> Command {
+    pub(crate) fn ssh(&self, target: &Target, extra: &[&str]) -> Command {
         let mut command = Command::new("ssh");
         command
             .args(["-F", "/dev/null", "-o"])
@@ -258,7 +258,7 @@ pub fn too_long(path: &Path) -> bool {
 
 /// Creates `directory` with mode `0700` when missing and accepts it only when it belongs to the
 /// person and neither the group nor others can write to it.
-fn secure(directory: &Path) -> Result<(), ControlError> {
+pub(crate) fn secure(directory: &Path) -> Result<(), ControlError> {
     if !directory.exists() {
         DirBuilder::new()
             .recursive(true)

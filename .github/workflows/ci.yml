@@ -70,7 +70,7 @@ jobs:
       - name: Install system libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev openssh-client
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev openssh-client openssh-server libpam-google-authenticator softhsm2
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -114,3 +114,10 @@ jobs:
 
       - name: Run tests
         run: cargo test --workspace --locked
+
+      # Enabling hosts against a real sshd: password, TOTP, key and PKCS#11 token sign-ins.
+      - name: Start the test sshd
+        run: sudo bash scripts/tests/sshd.sh
+
+      - name: Run connection tests
+        run: cargo test --locked -p sshable-dap --test connect -- --ignored

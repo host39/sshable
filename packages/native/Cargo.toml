@@ -5,14 +5,18 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Shared Rust for the SSHable desktop app: app setup, settings, control sockets and the encrypted store"
+description = "Shared Rust for the SSHable desktop app: app setup, settings, control sockets, connections and the encrypted store"
 
 [dependencies]
 data-encoding.workspace = true
+hmac.workspace = true
 rsauth.workspace = true
 rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+signature.workspace = true
 ssh-key.workspace = true
 tauri.workspace = true
 tracing.workspace = true
