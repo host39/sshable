@@ -18,7 +18,7 @@ Maps each requirement in [requirements.md](./requirements.md) to the issue that 
 | Extra named secrets per host in the store | #26 |
 | Picker and repeat shortcuts copy a secret while a host is connected, configurable | #26 |
 | Clipboard cleared after a timeout, marked sensitive, forgotten on lock | #26, #22 |
-| Everything encrypted, secrets only in memory while unlocked | [ADR-002](../adr/002-encrypted-store.md), #14, #22 |
+| Everything encrypted, secrets only in memory while unlocked | [ADR-002](../adr/002-encrypted-store.md), #14, #22, #32 |
 | Copy the store file to another machine | [ADR-002](../adr/002-encrypted-store.md) (format), #20 |
 | Linux packages through GitHub releases | #21 |
 | SSH keys stay out of Headquarter | Decision in Headquarter ADR-009 |

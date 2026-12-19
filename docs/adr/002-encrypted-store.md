@@ -86,7 +86,7 @@ One JSON document with unknown fields refused:
 ### Writes Never Break the File
 
 - The store file is `0600` in a `0700` directory; the default path is `$XDG_DATA_HOME/sshable/store.sshable`, and Open Store (#20) can point at another.
-- SSHable takes an exclusive `flock` on the store while it is open, so a second instance or another user of a shared folder cannot interleave writes.
+- SSHable takes an exclusive `flock` on `store.sshable.lock` beside the store while it is open, so a second instance or another user of a shared folder cannot interleave writes. The lock sits on its own file because every save renames a new file over the store.
 - Each save writes a new file beside the store (`O_EXCL`, `0600`), `fsync`s it, keeps the current file as `store.sshable.previous` and renames the new file over the store, then `fsync`s the directory. A crash leaves either the old or the new file, never a half-written one.
 - When the store does not parse or authenticate, SSHable offers the previous copy and says which epoch it holds. Saves that change slots overwrite the previous copy with the new file as well, so a removed key or an old password does not survive there.
 
@@ -98,8 +98,8 @@ One JSON document with unknown fields refused:
 ### Memory and Locking
 
 - Decrypted data sits only in zeroizing types in the Rust core (RSAuth's `Zeroizing` outputs, `zeroize` on SSHable's own types) and is wiped when the store locks. The web view never receives a secret (ADR-001).
-- At start, before the store opens, SSHable marks itself non-dumpable (`PR_SET_DUMPABLE` 0), which stops core dumps and ptrace by other processes of the same user, and sets its core size limit to zero. Pages holding the data key and the decrypted body are locked against swapping where `RLIMIT_MEMLOCK` allows (commonly 8 MiB, enough for a store) and excluded from dumps. Unsafe code stays out of SSHable's crates (`unsafe_code = "forbid"`), so this goes through a maintained crate with a safe interface, chosen in #14. The Argon2id working memory (128 MiB) cannot be locked; the argon2 crate wipes it when done.
-- Hibernation writes all memory to disk, so the store locks before suspend and hibernate (logind `PrepareForSleep`). It also locks when the screen locks and after 15 minutes of session idle where the desktop reports idleness; the timeout is a per-machine setting. #14 builds these triggers and still decides, with the owner, what enabled connections do while locked.
+- At start, before the store opens, SSHable marks itself non-dumpable (`PR_SET_DUMPABLE` 0), which stops core dumps and ptrace by other processes of the same user, and sets its core size limit to zero. Pages holding the data key and the decrypted body are locked against swapping where `RLIMIT_MEMLOCK` allows (commonly 8 MiB, enough for a store) and excluded from dumps. Unsafe code stays out of SSHable's crates (`unsafe_code = "forbid"`), so this goes through a maintained crate with a safe interface, chosen in #32. The Argon2id working memory (128 MiB) cannot be locked; the argon2 crate wipes it when done.
+- Hibernation writes all memory to disk, so the store locks before suspend and hibernate (logind `PrepareForSleep`). It also locks when the screen locks and after 15 minutes of session idle where the desktop reports idleness; the timeout is a per-machine setting. #32 builds these triggers. What enabled connections do while locked is the `whileLocked` setting (#14): by default live sockets stay up, nothing new connects and a dropped connection waits for the unlock; `closeAll` closes every socket on lock. The owner's choice of default is open in #14.
 
 ### Format Versioning
 
@@ -152,6 +152,6 @@ One JSON document with unknown fields refused:
 ## References
 
 - [ADR-001](./001-connection-engine.md), [requirements](../product/requirements.md)
-- Issues #14 (password unlock, lock triggers, recovery key question), #15 (hardware passkey unlock), #16 (host fields), #20 (portable store), #22 (security review), #26 (quick secrets)
+- Issues #14 (password unlock, lock behavior and recovery key questions), #32 (lock triggers, memory locking), #15 (hardware passkey unlock), #16 (host fields), #20 (portable store), #22 (security review), #26 (quick secrets)
 - RSAuth [ADR-007](https://github.com/atb00ker/rsauth/blob/main/docs/adr/007-e2ee-vault.md), [ADR-012](https://github.com/atb00ker/rsauth/blob/main/docs/adr/012-vault-security-keys.md), [ADR-018](https://github.com/atb00ker/rsauth/blob/main/docs/adr/018-crypto-baseline.md); issues [#55](https://github.com/atb00ker/rsauth/issues/55) and [#118](https://github.com/atb00ker/rsauth/issues/118)
 - [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106) (Argon2), [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)

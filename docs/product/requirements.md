@@ -55,6 +55,7 @@ Headquarter never stores SSH keys and has no SSH or shell access ([Headquarter A
 
 ## Open Questions
 
-- When the store locks on its own: on idle, on sleep, on screen lock, or only on demand (#14).
+- What enabled connections do while the store is locked: stay up with no new connections (the current default) or close (#14).
+- Whether a recovery key, shown once at creation, may also unlock the store (#14). Not built unless the owner says yes.
 - Quick secrets (#26): which hosts the picker lists, whether the shortcuts work with no host connected, the clear timeout, and how shortcuts are bound on Wayland desktops that do not let apps register global shortcuts.
 - Whether enabled connections stay up when the window is closed, for example from the tray icon, or end when the app quits (#18, #19).

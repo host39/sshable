@@ -1,0 +1,326 @@
+//! The encrypted store (ADR-002, #14): one file holding every host and secret, sealed with
+//! RSAuth's offline vault and opened with the store password. Hardware keys (#15) add slots later.
+//!
+//! A [`Store`] holds the file's lock from open to drop. It starts locked; [`Store::unlock`] opens
+//! the data key and the body, and [`Store::lock`] wipes both from memory.
+
+mod body;
+mod cost;
+mod error;
+mod file;
+mod seen;
+
+pub use crate::store::body::{Body, Host};
+pub use crate::store::cost::Cost;
+pub use crate::store::error::StoreError;
+pub use crate::store::seen::Seen;
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use rsauth::vault::{
+    Header, KdfParams, Keys, OsRandom, Random, Secret, Slot, SlotKind, encoding, new_id, unlock,
+};
+
+use crate::store::file::{FORMAT, Lock, StoreFile, sibling, write_atomic};
+
+/// The label of the body's encryption, bound with the format, store id, key id and epoch.
+const BODY_LABEL: &str = "sshable/store/body/v1";
+/// The generic label of the password slot: labels sit in the plaintext header.
+const PASSWORD_LABEL: &str = "password";
+const STORE_ID_BYTES: usize = 16;
+
+pub struct Store {
+    path: PathBuf,
+    seen: Seen,
+    cost: Cost,
+    file: StoreFile,
+    open: Option<Open>,
+    _lock: Lock,
+}
+
+/// The unlocked state: the data key and the body, both wiped when dropped.
+struct Open {
+    keys: Keys,
+    body: Body,
+}
+
+impl Store {
+    /// `$XDG_DATA_HOME/sshable/store.sshable`, or `~/.local/share/sshable/store.sshable`.
+    pub fn path() -> Option<PathBuf> {
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
+            })?;
+        Some(base.join("sshable/store.sshable"))
+    }
+
+    /// Creates an empty store at `path` that opens with `password`, and leaves it unlocked.
+    pub fn create(path: &Path, seen: Seen, cost: Cost, password: &str) -> Result<Self, StoreError> {
+        let lock = Lock::take(path)?;
+        if path.exists() {
+            return Err(StoreError::Exists(path.to_owned()));
+        }
+        let keys = Keys::generate(&mut OsRandom);
+        let id = new_id(&mut OsRandom);
+        let slot = password_slot(&keys, &cost, &id, password, cost.params(&mut OsRandom))?;
+        let vault = keys.create(vec![slot], 1)?.header();
+        let mut store = [0u8; STORE_ID_BYTES];
+        OsRandom.fill(&mut store);
+        let store = encoding::encode(&store);
+        let body = Body::default();
+        let file = StoreFile {
+            body: seal(&keys, &store, &vault, &body)?,
+            format: FORMAT.to_owned(),
+            store,
+            vault,
+        };
+        write_store(path, &encode(&file)?, false)?;
+        seen.record(&file.store, file.vault.epoch)?;
+        tracing::info!(epoch = file.vault.epoch, "native.store.created");
+        Ok(Self {
+            path: path.to_owned(),
+            seen,
+            cost,
+            file,
+            open: Some(Open { keys, body }),
+            _lock: lock,
+        })
+    }
+
+    /// Opens the store at `path`, locked. Refuses another format before reading further.
+    pub fn open(path: &Path, seen: Seen, cost: Cost) -> Result<Self, StoreError> {
+        let lock = Lock::take(path)?;
+        let file = StoreFile::parse(&fs::read(path)?)?;
+        Ok(Self {
+            path: path.to_owned(),
+            seen,
+            cost,
+            file,
+            open: None,
+            _lock: lock,
+        })
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.open.is_none()
+    }
+
+    /// Opens the data key and the body with the store password. A store this machine saw at a
+    /// higher epoch is refused ([`StoreError::Rollback`]) until [`Store::forget_seen`]. On a
+    /// machine that unlocks in under half a second the password slot gets more passes.
+    pub fn unlock(&mut self, password: &str) -> Result<(), StoreError> {
+        let slot = self.password()?.clone();
+        let seen = self.seen.get(&self.file.store)?;
+        let started = Instant::now();
+        let keys = unlock(
+            &self.file.vault,
+            &slot.id,
+            &Secret::Passphrase(password),
+            seen,
+        )?;
+        let elapsed = started.elapsed();
+        let body = open_body(&keys, &self.file)?;
+        self.seen.record(&self.file.store, self.file.vault.epoch)?;
+        self.open = Some(Open { keys, body });
+        tracing::info!(epoch = self.file.vault.epoch, "native.store.unlocked");
+        if let Some(kdf) = slot.kdf
+            && let Some(passes) = self.cost.raise(kdf.t, elapsed)
+            && let Err(error) = self.rewrap(&slot.id, password, passes, kdf)
+        {
+            // The store is open either way; the next fast unlock tries again.
+            tracing::warn!(error = %error, "native.store.cost.raise-failed");
+        }
+        Ok(())
+    }
+
+    /// Wipes the data key and the body from memory. The file stays open and locked to others.
+    pub fn lock(&mut self) {
+        if self.open.take().is_some() {
+            tracing::info!("native.store.locked");
+        }
+    }
+
+    /// The decrypted body while unlocked.
+    pub fn body(&self) -> Result<&Body, StoreError> {
+        Ok(&self.open.as_ref().ok_or(StoreError::Locked)?.body)
+    }
+
+    /// Replaces the body and saves the store (a new epoch, a fresh nonce).
+    pub fn save(&mut self, body: Body) -> Result<(), StoreError> {
+        // Replacing a slot with itself moves the epoch and the seal forward, which the body is
+        // bound to, so an older body never pairs with this header.
+        let slot = self
+            .file
+            .vault
+            .slots
+            .first()
+            .cloned()
+            .ok_or(StoreError::Damaged)?;
+        self.commit(slot, Some(body), false)
+    }
+
+    /// Changes the store password: only the password slot is rewrapped, the hosts are not
+    /// re-encrypted. The previous copy is replaced too, so it never keeps the old password.
+    pub fn change_password(&mut self, current: &str, new: &str) -> Result<(), StoreError> {
+        let open = self.open.as_ref().ok_or(StoreError::Locked)?;
+        let slot = self.password()?;
+        open.keys.confirm(slot, &Secret::Passphrase(current))?;
+        let kdf = slot.kdf.clone().ok_or(StoreError::Damaged)?;
+        let fresh = KdfParams {
+            salt: KdfParams::generate(&mut OsRandom).salt,
+            ..kdf
+        };
+        let slot = password_slot(&open.keys, &self.cost, &slot.id, new, fresh)?;
+        self.commit(slot, None, true)?;
+        tracing::info!(
+            epoch = self.file.vault.epoch,
+            "native.store.password-changed"
+        );
+        Ok(())
+    }
+
+    /// Forgets the newest epoch this machine saw of this store, so an older copy unlocks
+    /// (Open Anyway after [`StoreError::Rollback`]).
+    pub fn forget_seen(&self) -> Result<(), StoreError> {
+        Ok(self.seen.forget(&self.file.store)?)
+    }
+
+    fn password(&self) -> Result<&Slot, StoreError> {
+        self.file
+            .vault
+            .slots
+            .iter()
+            .find(|slot| slot.kind == SlotKind::Passphrase)
+            .ok_or(StoreError::WrongPassword)
+    }
+
+    /// Rewraps the password slot with `passes` passes and a fresh salt.
+    fn rewrap(
+        &mut self,
+        id: &str,
+        password: &str,
+        passes: u32,
+        kdf: KdfParams,
+    ) -> Result<(), StoreError> {
+        let open = self.open.as_ref().ok_or(StoreError::Locked)?;
+        let raised = KdfParams {
+            t: passes,
+            salt: KdfParams::generate(&mut OsRandom).salt,
+            ..kdf
+        };
+        let slot =
+            open.keys
+                .passphrase_with(&mut OsRandom, id, PASSWORD_LABEL, password, raised)?;
+        self.commit(slot, None, true)?;
+        tracing::info!(passes, "native.store.cost.raised");
+        Ok(())
+    }
+
+    /// Writes the store with `slot` replaced and, when given, a new body. `slots` says the
+    /// change touched a way in, so the previous copy gets the new file instead of the old one.
+    fn commit(&mut self, slot: Slot, body: Option<Body>, slots: bool) -> Result<(), StoreError> {
+        let seen = self.seen.get(&self.file.store)?;
+        let open = self.open.as_mut().ok_or(StoreError::Locked)?;
+        let (_, vault) = open
+            .keys
+            .change(&self.file.vault, seen)
+            .replace(slot)
+            .finish()?;
+        let sealed = seal(
+            &open.keys,
+            &self.file.store,
+            &vault,
+            body.as_ref().unwrap_or(&open.body),
+        )?;
+        let file = StoreFile {
+            format: FORMAT.to_owned(),
+            store: self.file.store.clone(),
+            vault,
+            body: sealed,
+        };
+        write_store(&self.path, &encode(&file)?, slots)?;
+        self.seen.record(&file.store, file.vault.epoch)?;
+        self.file = file;
+        if let Some(body) = body {
+            open.body = body;
+        }
+        Ok(())
+    }
+}
+
+/// A password slot at `kdf`'s cost, rebuilt with more passes when the first derivation was fast.
+fn password_slot(
+    keys: &Keys,
+    cost: &Cost,
+    id: &str,
+    password: &str,
+    kdf: KdfParams,
+) -> Result<Slot, StoreError> {
+    let started = Instant::now();
+    let slot = keys.passphrase_with(&mut OsRandom, id, PASSWORD_LABEL, password, kdf.clone())?;
+    let Some(passes) = cost.raise(kdf.t, started.elapsed()) else {
+        return Ok(slot);
+    };
+    let raised = KdfParams {
+        t: passes,
+        salt: KdfParams::generate(&mut OsRandom).salt,
+        ..kdf
+    };
+    Ok(keys.passphrase_with(&mut OsRandom, id, PASSWORD_LABEL, password, raised)?)
+}
+
+/// The associated fields of the body: the format, the store id, the key id and the epoch, so a
+/// body never opens with another store's header or an older one of the same store.
+fn seal(keys: &Keys, store: &str, vault: &Header, body: &Body) -> Result<String, StoreError> {
+    let plain = body.pad()?;
+    let epoch = vault.epoch.to_be_bytes();
+    let fields: [&[u8]; 4] = [
+        FORMAT.as_bytes(),
+        store.as_bytes(),
+        vault.kid.as_bytes(),
+        &epoch,
+    ];
+    let sealed = keys.encrypt(&mut OsRandom, BODY_LABEL, &fields, &plain)?;
+    Ok(encoding::encode(&sealed))
+}
+
+fn open_body(keys: &Keys, file: &StoreFile) -> Result<Body, StoreError> {
+    let sealed = encoding::decode(&file.body, "body").map_err(|_| StoreError::Damaged)?;
+    let epoch = file.vault.epoch.to_be_bytes();
+    let fields: [&[u8]; 4] = [
+        FORMAT.as_bytes(),
+        file.store.as_bytes(),
+        file.vault.kid.as_bytes(),
+        &epoch,
+    ];
+    let plain = keys.decrypt(BODY_LABEL, &fields, &sealed)?;
+    Body::unpad(&plain)
+}
+
+fn encode(file: &StoreFile) -> io::Result<Vec<u8>> {
+    serde_json::to_vec_pretty(file).map_err(io::Error::other)
+}
+
+/// Saves the store and keeps `store.sshable.previous`: the file being replaced, or the new file
+/// itself when `slots` changed, so a removed way in never survives there.
+fn write_store(path: &Path, bytes: &[u8], slots: bool) -> io::Result<()> {
+    let previous = sibling(path, ".previous");
+    if slots {
+        write_atomic(&previous, bytes)?;
+    } else {
+        match fs::read(path) {
+            Ok(current) => write_atomic(&previous, &current)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    write_atomic(path, bytes)
+}
+
+#[cfg(test)]
+mod tests;

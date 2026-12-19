@@ -3,6 +3,10 @@
 
 fn main() {
     sshable_native::logging();
+    // Before anything is decrypted (ADR-002). A failure leaves dumps possible; say so and go on.
+    if let Err(error) = sshable_native::harden() {
+        tracing::warn!(error = %error, "native.process.harden-failed");
+    }
     let result = tauri::Builder::default()
         // A second launch shows the running window instead of starting the app twice.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
