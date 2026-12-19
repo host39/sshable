@@ -95,6 +95,12 @@ Match User sshable-key,sshable-token
   AuthenticationMethods publickey
 CONFIG
 
+# OpenSSH 9.8 and newer refuse an address for a while after failed sign-ins, which the failure
+# tests cause on purpose.
+if /usr/local/sbin/sshable-sshd -t -f /etc/ssh/sshable-sshd_config -o PerSourcePenalties=no 2>/dev/null; then
+  sed -i '1i PerSourcePenalties no' /etc/ssh/sshable-sshd_config
+fi
+
 mkdir -p /run/sshd
 if [[ -f /run/sshable-sshd.pid ]]; then
   kill "$(cat /run/sshable-sshd.pid)" 2>/dev/null || true
