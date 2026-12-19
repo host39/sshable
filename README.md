@@ -9,6 +9,7 @@ SSHable is a small local app that remembers how to sign in to every machine in a
 - [Hosts and keys](docs/hosts.md)
 - [Connections and reconnecting](docs/connections.md)
 - [Moving the store](docs/moving-the-store.md)
+- [Locking](docs/locking.md)
 - [Working on SSHable](docs/dev.md)
 - The roadmap is the [GitHub issues](https://github.com/host39/sshable/issues).
 

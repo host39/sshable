@@ -12,6 +12,7 @@ mod error;
 mod file;
 mod host;
 mod key;
+mod pin;
 mod seen;
 
 pub use crate::store::body::Body;
@@ -35,6 +36,7 @@ use rsauth::vault::{
 };
 
 use crate::store::file::{FORMAT, Lock, StoreFile, sibling, write_atomic};
+use crate::store::pin::Pins;
 
 /// Random bytes in a host, key or quick secret id.
 const ITEM_ID_BYTES: usize = 12;
@@ -50,14 +52,39 @@ pub struct Store {
     seen: Seen,
     cost: Cost,
     file: StoreFile,
-    open: Option<Open>,
+    open: Option<Box<Open>>,
     _lock: Lock,
 }
 
-/// The unlocked state: the data key and the body, both wiped when dropped.
+/// The unlocked state: the data key and the body, both wiped when dropped. Boxed, so the key
+/// sits in one heap allocation whose pages stay locked in memory with the body's.
 struct Open {
     keys: Keys,
     body: Body,
+    /// Dropped last, after the key and the body are wiped.
+    pins: Pins,
+}
+
+impl Open {
+    fn new(keys: Keys, body: Body) -> Box<Self> {
+        let mut open = Box::new(Self {
+            keys,
+            body,
+            pins: Pins::default(),
+        });
+        open.pin();
+        open
+    }
+
+    /// Locks the pages of the key and the body, after unlocking the old ones: locks do not nest,
+    /// so unlocking later could free a page both hold.
+    fn pin(&mut self) {
+        self.pins = Pins::default();
+        let own = (std::ptr::from_ref(self) as usize, size_of::<Self>());
+        let mut ranges = self.body.regions();
+        ranges.push(own);
+        self.pins = Pins::new(ranges);
+    }
 }
 
 impl Store {
@@ -100,7 +127,7 @@ impl Store {
             seen,
             cost,
             file,
-            open: Some(Open { keys, body }),
+            open: Some(Open::new(keys, body)),
             _lock: lock,
         })
     }
@@ -139,7 +166,7 @@ impl Store {
         let elapsed = started.elapsed();
         let body = open_body(&keys, &self.file)?;
         self.seen.record(&self.file.store, self.file.vault.epoch)?;
-        self.open = Some(Open { keys, body });
+        self.open = Some(Open::new(keys, body));
         tracing::info!(epoch = self.file.vault.epoch, "native.store.unlocked");
         if let Some(kdf) = slot.kdf
             && let Some(passes) = self.cost.raise(kdf.t, elapsed)
@@ -334,6 +361,7 @@ impl Store {
         self.file = file;
         if let Some(body) = body {
             open.body = body;
+            open.pin();
         }
         Ok(())
     }

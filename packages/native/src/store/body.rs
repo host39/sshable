@@ -9,7 +9,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::store::error::StoreError;
 use crate::store::host::Host;
-use crate::store::key::Key;
+use crate::store::key::{Key, KeyKind};
 
 /// The smallest padded body: 64 KiB.
 pub const MIN_SIZE: usize = 64 * 1024;
@@ -61,6 +61,46 @@ impl Body {
         serde_json::to_writer(&mut *plain, self).map_err(io::Error::other)?;
         plain.resize(size, 0);
         Ok(plain)
+    }
+
+    /// The `(address, length)` of every string buffer, for [`crate::store::pin::Pins`]. Names and
+    /// addresses count too: they are private.
+    pub(crate) fn regions(&self) -> Vec<(usize, usize)> {
+        let mut strings: Vec<&String> = Vec::new();
+        for host in &self.hosts {
+            strings.extend([&host.id, &host.name, &host.address, &host.user]);
+            strings.extend(&host.password);
+            strings.extend(host.totp.as_ref().map(|totp| &totp.secret));
+            strings.extend(&host.key);
+            for secret in &host.secrets {
+                strings.extend([&secret.id, &secret.name, &secret.value]);
+            }
+            strings.extend(&host.host_keys);
+        }
+        for key in &self.keys {
+            strings.extend([&key.id, &key.name]);
+            match &key.kind {
+                KeyKind::Openssh {
+                    private,
+                    passphrase,
+                } => {
+                    strings.push(private);
+                    strings.extend(passphrase);
+                }
+                KeyKind::Pkcs11 {
+                    provider,
+                    public,
+                    pin,
+                } => {
+                    strings.extend([provider, public]);
+                    strings.extend(pin);
+                }
+            }
+        }
+        strings
+            .into_iter()
+            .map(|string| (string.as_ptr() as usize, string.capacity()))
+            .collect()
     }
 
     /// Reads what [`Body::pad`] wrote. JSON never ends in a zero byte, so the padding is

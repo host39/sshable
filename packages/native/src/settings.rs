@@ -4,19 +4,22 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::control::ControlPath;
 use crate::store::Store;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
     /// The `ControlPath` pattern of every enabled host (#12).
     pub control_path: ControlPath,
     /// What enabled connections do while the store is locked (#14).
     pub while_locked: WhileLocked,
+    /// Minutes of session idle before the store locks (#32); 0 never locks on idle.
+    pub idle_lock_minutes: u32,
     /// The store file Open Store picked (#20), absolute; unset means [`Store::path`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub store: Option<PathBuf>,
@@ -33,6 +36,17 @@ pub enum WhileLocked {
     KeepOpen,
     /// Locking closes every control socket.
     CloseAll,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            control_path: ControlPath::default(),
+            while_locked: WhileLocked::default(),
+            idle_lock_minutes: 15,
+            store: None,
+        }
+    }
 }
 
 impl Settings {
@@ -58,6 +72,12 @@ impl Settings {
             ));
         }
         Ok(settings)
+    }
+
+    /// The idle time after which the store locks, `None` for never.
+    pub fn idle_lock(&self) -> Option<Duration> {
+        (self.idle_lock_minutes > 0)
+            .then(|| Duration::from_secs(u64::from(self.idle_lock_minutes) * 60))
     }
 
     /// The store file to open: the one Open Store picked, or the default.
@@ -95,6 +115,7 @@ mod tests {
         let settings = Settings::load(&root.join("settings.json")).expect("defaults");
         assert_eq!(settings.control_path.pattern(), ControlPath::DEFAULT);
         assert_eq!(settings.while_locked, WhileLocked::KeepOpen);
+        assert_eq!(settings.idle_lock(), Some(Duration::from_secs(15 * 60)));
     }
 
     #[test]
@@ -104,13 +125,15 @@ mod tests {
         let settings = Settings {
             control_path: ControlPath::new("/run/user/1000/ssh/%C").expect("valid"),
             while_locked: WhileLocked::CloseAll,
+            idle_lock_minutes: 0,
             store: Some(PathBuf::from("/media/usb/store.sshable")),
         };
         settings.save(&path).expect("saved");
         assert_eq!(
             fs::read_to_string(&path).expect("written"),
-            "{\n  \"controlPath\": \"/run/user/1000/ssh/%C\",\n  \"whileLocked\": \"closeAll\",\n  \"store\": \"/media/usb/store.sshable\"\n}"
+            "{\n  \"controlPath\": \"/run/user/1000/ssh/%C\",\n  \"whileLocked\": \"closeAll\",\n  \"idleLockMinutes\": 0,\n  \"store\": \"/media/usb/store.sshable\"\n}"
         );
+        assert_eq!(settings.idle_lock(), None);
         assert_eq!(
             settings.store_path(),
             Some(PathBuf::from("/media/usb/store.sshable"))
