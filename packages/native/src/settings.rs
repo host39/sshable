@@ -18,6 +18,10 @@ pub struct Settings {
     pub control_path: ControlPath,
     /// What enabled connections do while the store is locked (#14).
     pub while_locked: WhileLocked,
+    /// The ids of the hosts turned on in the window (#19), turned on again after each unlock.
+    /// Per machine: a copied store starts with every host off.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub enabled: Vec<String>,
     /// Minutes of session idle before the store locks (#32); 0 never locks on idle.
     pub idle_lock_minutes: u32,
     /// The store file Open Store picked (#20), absolute; unset means [`Store::path`].
@@ -25,8 +29,8 @@ pub struct Settings {
     pub store: Option<PathBuf>,
 }
 
-/// What enabled connections do while the store is locked (#14). The default is the owner's
-/// open question in #14; changing it is a one-word edit here.
+/// What enabled connections do while the store is locked (#14). The owner chose to keep them:
+/// the person may be using them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WhileLocked {
@@ -43,6 +47,7 @@ impl Default for Settings {
         Self {
             control_path: ControlPath::default(),
             while_locked: WhileLocked::default(),
+            enabled: Vec::new(),
             idle_lock_minutes: 15,
             store: None,
         }
@@ -125,13 +130,14 @@ mod tests {
         let settings = Settings {
             control_path: ControlPath::new("/run/user/1000/ssh/%C").expect("valid"),
             while_locked: WhileLocked::CloseAll,
+            enabled: vec!["host-one".to_owned()],
             idle_lock_minutes: 0,
             store: Some(PathBuf::from("/media/usb/store.sshable")),
         };
         settings.save(&path).expect("saved");
         assert_eq!(
             fs::read_to_string(&path).expect("written"),
-            "{\n  \"controlPath\": \"/run/user/1000/ssh/%C\",\n  \"whileLocked\": \"closeAll\",\n  \"idleLockMinutes\": 0,\n  \"store\": \"/media/usb/store.sshable\"\n}"
+            "{\n  \"controlPath\": \"/run/user/1000/ssh/%C\",\n  \"whileLocked\": \"closeAll\",\n  \"enabled\": [\n    \"host-one\"\n  ],\n  \"idleLockMinutes\": 0,\n  \"store\": \"/media/usb/store.sshable\"\n}"
         );
         assert_eq!(settings.idle_lock(), None);
         assert_eq!(

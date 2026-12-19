@@ -1,13 +1,35 @@
 import "@web/assets/styles/main.css";
+import { CreateStore } from "@web/components/Store/CreateStore";
+import { UnlockStore } from "@web/components/Store/UnlockStore";
+import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
 import HomePage from "@web/routes/home/page";
+import HostPage from "@web/routes/host/page";
+import KeysPage from "@web/routes/keys/page";
 import NotFoundPage from "@web/routes/not-found/page";
 import path from "@web/routes/path";
+import SettingsPage from "@web/routes/settings/page";
+import { useStatus } from "@web/status/StatusProvider";
 import { Route, Routes } from "react-router-dom";
 
+/** The store comes first: until it is unlocked, every path shows Create Store or Unlock. */
 export function AppRouter() {
+  const { status } = useStatus();
+  if (!status) {
+    return <DefaultLoading />;
+  }
+  if (status.store === "missing") {
+    return <CreateStore problem={status.problem} />;
+  }
+  if (status.store === "locked") {
+    return <UnlockStore />;
+  }
   return (
     <Routes>
       <Route path={path.home} element={<HomePage />} />
+      <Route path={path.newHost} element={<HostPage />} />
+      <Route path={path.host} element={<HostPage />} />
+      <Route path={path.keys} element={<KeysPage />} />
+      <Route path={path.settings} element={<SettingsPage />} />
       <Route path={path.notFound} element={<NotFoundPage />} />
     </Routes>
   );

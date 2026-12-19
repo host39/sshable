@@ -6,7 +6,7 @@ Accepted
 
 ## Context
 
-Everything SSHable knows lives in one encrypted file: hosts, addresses, users, passwords, TOTP secrets, private keys and their passphrases, hardware key handles, pinned host keys and quick secrets (#26). The person can copy that file to another machine and open it there (#20). Nothing is stored in plaintext, and the store opens only with the store password (#14) or a hardware passkey (#15). The owner asked for the highest practical standard of encryption and for no recovery backdoor; whether a recovery key is added stays open in #14.
+Everything SSHable knows lives in one encrypted file: hosts, addresses, users, passwords, TOTP secrets, private keys and their passphrases, hardware key handles, pinned host keys and quick secrets (#26). The person can copy that file to another machine and open it there (#20). Nothing is stored in plaintext, and the store opens only with the store password (#14) or a hardware passkey (#15). The owner asked for the highest practical standard of encryption and for no recovery backdoor, and decided in #14 that there is no recovery key: several hardware keys cover a lost one.
 
 RSAuth's client vault (`rsauth::vault`, [RSAuth ADR-007](https://github.com/atb00ker/rsauth/blob/main/docs/adr/007-e2ee-vault.md), [ADR-012](https://github.com/atb00ker/rsauth/blob/main/docs/adr/012-vault-security-keys.md), [ADR-018](https://github.com/atb00ker/rsauth/blob/main/docs/adr/018-crypto-baseline.md)) already solves the hard parts: a random data key, slots that each wrap it, a seal over the slot list, and record encryption. It is pure Rust on RustCrypto with no IO and randomness passed in. It was built for a server that stores the header; SSHable has none.
 
@@ -36,7 +36,7 @@ RSAuth returns the next header from `Changes::finish` but only a request from `K
 | --- | --- | --- | --- |
 | Store password | `passphrase` | Argon2id output, then HKDF-SHA256 (RSAuth's derivation) | Exactly one; at least 12 characters (RSAuth's rule) |
 | Hardware passkey (FIDO2) | `security_key` | The key's `hmac-secret` output on the slot's own 32-byte salt, user verification (PIN or built-in) required | Up to 10, one per key |
-| Recovery key | `recovery_key` | Not created. The format already allows it, so if the owner says yes in #14 it needs no format change | None today |
+| Recovery key | `recovery_key` | Never created: the owner decided against it in #14 | None |
 
 - **Creation** asks for the password, so every store starts with a way in that needs no device. Keys are added after. The password slot can be removed only while at least two keys remain, and the last way in is never removable (RSAuth refuses an empty slot set; SSHable adds the two-key rule).
 - **Hardware keys on Linux** talk CTAP2 over USB through an implementation of RSAuth's `prf::native::Authenticator` trait, using RSAuth's `enroll` (wrap, then a fresh touch that must open the slot before it is saved) and `unlock`. That implementation is [atb00ker/rsauth#55](https://github.com/atb00ker/rsauth/issues/55), blocked on real hardware; #15 builds or reuses it there rather than in SSHable, and picks one CTAP2 library for both this and the agent's FIDO2 signing (ADR-001). Phone passkeys over the hybrid transport are out of scope.
@@ -99,7 +99,7 @@ One JSON document with unknown fields refused:
 
 - Decrypted data sits only in zeroizing types in the Rust core (RSAuth's `Zeroizing` outputs, `zeroize` on SSHable's own types) and is wiped when the store locks. The web view never receives a secret (ADR-001).
 - At start, before the store opens, SSHable marks itself non-dumpable (`PR_SET_DUMPABLE` 0), which stops core dumps and ptrace by other processes of the same user, and sets its core size limit to zero. Pages holding the data key and the decrypted body are locked against swapping where `RLIMIT_MEMLOCK` allows (commonly 8 MiB, enough for a store) and excluded from dumps. Unsafe code stays out of SSHable's crates (`unsafe_code = "forbid"`), so this goes through `region`, whose `lock` returns a guard that unlocks on drop (#32, [locking](../locking.md)). Dumps are already off for the whole process, so no `MADV_DONTDUMP` is needed. The Argon2id working memory (128 MiB) cannot be locked; the argon2 crate wipes it when done.
-- Hibernation writes all memory to disk, so the store locks before suspend and hibernate (logind `PrepareForSleep`). It also locks when the screen locks and after 15 minutes of session idle where the desktop reports idleness; the timeout is a per-machine setting. #32 builds these triggers on logind and the desktop's D-Bus interfaces through `zbus` ([locking](../locking.md)). What enabled connections do while locked is the `whileLocked` setting (#14): by default live sockets stay up, nothing new connects and a dropped connection waits for the unlock; `closeAll` closes every socket on lock. The owner's choice of default is open in #14.
+- Hibernation writes all memory to disk, so the store locks before suspend and hibernate (logind `PrepareForSleep`). It also locks when the screen locks and after 15 minutes of session idle where the desktop reports idleness; the timeout is a per-machine setting. #32 builds these triggers on logind and the desktop's D-Bus interfaces through `zbus` ([locking](../locking.md)). What enabled connections do while locked is the `whileLocked` setting (#14): by default live sockets stay up, nothing new connects and a dropped connection waits for the unlock; `closeAll` closes every socket on lock. The owner chose the default in #14: the person may be using the connections.
 
 ### Format Versioning
 
@@ -152,6 +152,6 @@ One JSON document with unknown fields refused:
 ## References
 
 - [ADR-001](./001-connection-engine.md), [requirements](../product/requirements.md)
-- Issues #14 (password unlock, lock behavior and recovery key questions), #32 (lock triggers, memory locking), #15 (hardware passkey unlock), #16 (host fields), #20 (portable store), #22 (security review), #26 (quick secrets)
+- Issues #14 (password unlock; lock behavior and no recovery key decided), #32 (lock triggers, memory locking), #15 (hardware passkey unlock), #16 (host fields), #20 (portable store), #22 (security review), #26 (quick secrets)
 - RSAuth [ADR-007](https://github.com/atb00ker/rsauth/blob/main/docs/adr/007-e2ee-vault.md), [ADR-012](https://github.com/atb00ker/rsauth/blob/main/docs/adr/012-vault-security-keys.md), [ADR-018](https://github.com/atb00ker/rsauth/blob/main/docs/adr/018-crypto-baseline.md); issues [#55](https://github.com/atb00ker/rsauth/issues/55) and [#118](https://github.com/atb00ker/rsauth/issues/118)
 - [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106) (Argon2), [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)

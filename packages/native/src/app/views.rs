@@ -1,0 +1,473 @@
+//! What crosses to the web view (#19): forms in, summaries and failures out. Secrets only ever
+//! come in, in a form; nothing sent out carries one.
+
+use std::io;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use crate::connect::{ConnectError, State};
+use crate::control::ControlError;
+use crate::scan::HostKey;
+use crate::settings::{Settings, WhileLocked};
+use crate::store::{
+    Change, Host, HostInput, KeyInput, KeySummary, KeyType, SecretInput, StoreError, fingerprint,
+};
+
+/// Whether there is a store file, and whether it is unlocked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StoreState {
+    /// No store yet: the window offers Create Store and Open Store.
+    Missing,
+    Locked,
+    Unlocked,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub store: StoreState,
+    /// The store file this machine uses.
+    pub path: Option<PathBuf>,
+    /// Why the store file could not be opened at start.
+    pub problem: Option<String>,
+    /// Empty unless unlocked: names and addresses are encrypted too.
+    pub hosts: Vec<HostView>,
+    pub keys: Vec<KeyView>,
+}
+
+impl Status {
+    pub(crate) fn missing(path: Option<PathBuf>, problem: Option<String>) -> Self {
+        Self {
+            store: StoreState::Missing,
+            path,
+            problem,
+            hosts: Vec::new(),
+            keys: Vec::new(),
+        }
+    }
+
+    pub(crate) fn locked(path: Option<PathBuf>) -> Self {
+        Self {
+            store: StoreState::Locked,
+            ..Self::missing(path, None)
+        }
+    }
+
+    pub(crate) fn unlocked(
+        path: Option<PathBuf>,
+        hosts: Vec<HostView>,
+        keys: Vec<KeyView>,
+    ) -> Self {
+        Self {
+            store: StoreState::Unlocked,
+            path,
+            problem: None,
+            hosts,
+            keys,
+        }
+    }
+}
+
+/// One row of the list: the host without its secrets, whether it is on, and its state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostView {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    pub port: u16,
+    pub user: String,
+    /// Whether a password is stored.
+    pub password: bool,
+    pub totp: bool,
+    pub key: Option<String>,
+    pub secrets: Vec<SecretView>,
+    /// The pinned host keys with their fingerprints: public, and sent back unchanged on edit.
+    pub host_keys: Vec<ScanView>,
+    pub enabled: bool,
+    pub row: Row,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SecretView {
+    pub id: String,
+    pub name: String,
+}
+
+impl HostView {
+    pub(crate) fn new(host: &Host, enabled: bool, row: Row) -> Self {
+        let summary = host.summary();
+        let host_keys = host
+            .host_keys
+            .iter()
+            .filter_map(|key| {
+                fingerprint(key).map(|fingerprint| ScanView {
+                    key: key.clone(),
+                    fingerprint,
+                })
+            })
+            .collect();
+        let host = summary;
+        Self {
+            id: host.id,
+            name: host.name,
+            address: host.address,
+            port: host.port,
+            user: host.user,
+            password: host.password,
+            totp: host.totp,
+            key: host.key,
+            secrets: host
+                .secrets
+                .into_iter()
+                .map(|(id, name)| SecretView { id, name })
+                .collect(),
+            host_keys,
+            enabled,
+            row,
+        }
+    }
+}
+
+/// The status a row shows (#18 has the words).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Row {
+    /// Not enabled; `failure` is why the last attempt to turn it on failed.
+    Off {
+        failure: Option<String>,
+    },
+    Connecting,
+    Connected,
+    Reconnecting {
+        reason: Option<String>,
+    },
+    /// The connection dropped while the store was locked.
+    Locked,
+    Failed {
+        reason: String,
+        retrying: bool,
+    },
+}
+
+impl Row {
+    pub(crate) fn new(state: Option<State>, failure: Option<String>) -> Self {
+        match state {
+            None => Self::Off { failure },
+            Some(State::Connecting) => Self::Connecting,
+            Some(State::Connected) => Self::Connected,
+            Some(State::Reconnecting { reason }) => Self::Reconnecting { reason },
+            Some(State::Locked) => Self::Locked,
+            Some(State::Failed { reason, retrying }) => Self::Failed { reason, retrying },
+        }
+    }
+
+    /// The row's status in Title Case, as the tray menu shows it.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Off { .. } => "Off",
+            Self::Connecting => "Connecting",
+            Self::Connected => "Connected",
+            Self::Reconnecting { .. } => "Reconnecting",
+            Self::Locked => "Locked",
+            Self::Failed { .. } => "Failed",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyView {
+    pub id: String,
+    pub name: String,
+    /// `file`, `securityKey` or `pkcs11`.
+    pub kind: &'static str,
+    /// Ready for `authorized_keys`.
+    pub public: String,
+    pub fingerprint: String,
+}
+
+impl From<KeySummary> for KeyView {
+    fn from(key: KeySummary) -> Self {
+        Self {
+            id: key.id,
+            name: key.name,
+            kind: match key.kind {
+                KeyType::File => "file",
+                KeyType::SecurityKey => "securityKey",
+                KeyType::Pkcs11 => "pkcs11",
+            },
+            public: key.public,
+            fingerprint: key.fingerprint,
+        }
+    }
+}
+
+/// A host key the server offered, for the form to accept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScanView {
+    pub key: String,
+    pub fingerprint: String,
+}
+
+impl From<HostKey> for ScanView {
+    fn from(key: HostKey) -> Self {
+        Self {
+            key: key.key,
+            fingerprint: key.fingerprint,
+        }
+    }
+}
+
+/// The host form. Secrets are sent as keep, clear or set, never shown back.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostForm {
+    pub name: String,
+    pub address: String,
+    pub port: u16,
+    pub user: String,
+    pub password: SecretChange,
+    /// A base32 secret or an `otpauth://totp/` URI.
+    pub totp: SecretChange,
+    pub key: Option<String>,
+    /// Every quick secret the host keeps; one left out is removed.
+    pub secrets: Vec<SecretForm>,
+    /// The accepted host keys as OpenSSH public keys.
+    pub host_keys: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", content = "value", rename_all = "camelCase")]
+pub enum SecretChange {
+    Keep,
+    Clear,
+    Set(String),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SecretForm {
+    pub id: Option<String>,
+    pub name: String,
+    /// `None` keeps the stored value.
+    pub value: Option<String>,
+}
+
+impl HostForm {
+    pub(crate) fn input(self) -> HostInput {
+        HostInput {
+            name: self.name,
+            address: self.address,
+            port: self.port,
+            user: self.user,
+            password: self.password.change(),
+            totp: self.totp.change(),
+            key: self.key,
+            secrets: self
+                .secrets
+                .into_iter()
+                .map(|secret| SecretInput {
+                    id: secret.id,
+                    name: secret.name,
+                    value: secret.value.map(Zeroizing::new),
+                })
+                .collect(),
+            host_keys: self.host_keys,
+        }
+    }
+}
+
+impl SecretChange {
+    fn change(self) -> Change<Zeroizing<String>> {
+        match self {
+            Self::Keep => Change::Keep,
+            Self::Clear => Change::Clear,
+            Self::Set(value) => Change::Set(Zeroizing::new(value)),
+        }
+    }
+}
+
+/// The key form: generate a key or name a PKCS#11 token key. Key files are imported through
+/// a file picker in Rust instead, so a private key never passes through the web view.
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum KeyForm {
+    Generate {
+        name: String,
+    },
+    Pkcs11 {
+        name: String,
+        provider: String,
+        public: String,
+        pin: Option<String>,
+    },
+}
+
+impl KeyForm {
+    pub(crate) fn input(self) -> KeyInput {
+        match self {
+            Self::Generate { name } => KeyInput::Generate { name },
+            Self::Pkcs11 {
+                name,
+                provider,
+                public,
+                pin,
+            } => KeyInput::Pkcs11 {
+                name,
+                provider,
+                public,
+                pin: pin.map(Zeroizing::new),
+            },
+        }
+    }
+}
+
+/// The settings the window changes. The store's path changes through Open Store, and the
+/// enabled hosts through their toggles.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettingsForm {
+    pub control_path: String,
+    pub while_locked: WhileLocked,
+    pub idle_lock_minutes: u32,
+}
+
+impl From<&Settings> for SettingsForm {
+    fn from(settings: &Settings) -> Self {
+        Self {
+            control_path: settings.control_path.pattern().to_owned(),
+            while_locked: settings.while_locked,
+            idle_lock_minutes: settings.idle_lock_minutes,
+        }
+    }
+}
+
+/// The tray's view of the hosts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayView {
+    /// While locked the tray lists no hosts: their names are encrypted.
+    pub locked: bool,
+    pub hosts: Vec<TrayHost>,
+    pub glance: Glance,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayHost {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    /// The row's status in Title Case.
+    pub status: &'static str,
+}
+
+impl TrayHost {
+    pub(crate) fn new(id: String, name: String, enabled: bool, row: &Row) -> Self {
+        Self {
+            id,
+            name,
+            enabled,
+            status: row.label(),
+        }
+    }
+}
+
+/// How the enabled hosts are doing, for the tray icon at a glance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glance {
+    /// No host is connected and none failed.
+    Idle,
+    /// At least one host is connected and none failed.
+    Connected,
+    /// At least one enabled host failed or waits to reconnect.
+    Failed,
+}
+
+impl Glance {
+    pub(crate) fn new(states: &[Option<State>]) -> Self {
+        let failed = states.iter().flatten().any(|state| {
+            matches!(
+                state,
+                State::Failed { .. } | State::Reconnecting { .. } | State::Locked
+            )
+        });
+        if failed {
+            Self::Failed
+        } else if states
+            .iter()
+            .flatten()
+            .any(|state| *state == State::Connected)
+        {
+            Self::Connected
+        } else {
+            Self::Idle
+        }
+    }
+}
+
+/// A failed command, for the person. `kind` is `rollback` when Open Anyway may help.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Failure {
+    pub kind: &'static str,
+    pub message: String,
+}
+
+impl Failure {
+    pub fn message(message: impl Into<String>) -> Self {
+        Self {
+            kind: "error",
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl From<StoreError> for Failure {
+    fn from(error: StoreError) -> Self {
+        Self {
+            kind: if matches!(error, StoreError::Rollback) {
+                "rollback"
+            } else {
+                "error"
+            },
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<ConnectError> for Failure {
+    fn from(error: ConnectError) -> Self {
+        Self::message(error.to_string())
+    }
+}
+
+impl From<ControlError> for Failure {
+    fn from(error: ControlError) -> Self {
+        Self::message(error.to_string())
+    }
+}
+
+impl From<io::Error> for Failure {
+    fn from(error: io::Error) -> Self {
+        Self::message(format!("A file could not be used: {error}"))
+    }
+}
+
+impl std::error::Error for Failure {}

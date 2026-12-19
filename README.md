@@ -27,7 +27,7 @@ chmod +x SSHable_*.AppImage && ./SSHable_*.AppImage
 | OpenSSH client 8.5 or newer | SSHable runs the system `ssh` as the control master and answers host keys through `KnownHostsCommand` (8.5). The `.deb` depends on it; with the AppImage, install `openssh-client` yourself |
 | WebKitGTK 4.1 | The window. The `.deb` pulls it in; the AppImage carries it |
 | logind and a desktop session | Locking before sleep, on screen lock and after idle ([locking](docs/locking.md)). Without them the store locks only by hand |
-| Tray support on GNOME | GNOME shows tray icons only with the AppIndicator extension (`gnome-shell-extension-appindicator`), once the tray arrives (#19) |
+| Tray support on GNOME | GNOME shows tray icons only with the AppIndicator extension (`gnome-shell-extension-appindicator`). Without a tray, closing the window quits SSHable |
 | libfido2 | Security keys (FIDO2), once #35 adds them |
 
 Start at Login is off by default. Turning it on writes an XDG autostart entry (`~/.config/autostart/SSHable.desktop`) that starts SSHable with its window hidden.

@@ -1,0 +1,50 @@
+# Window and Tray
+
+SSHable is a small window and a tray icon, not a full-screen app (#19). The window is the `apps/web` build in the Tauri shell; `packages/native/src/app/` answers its commands and `apps/dap/src/tray.rs` keeps the tray current. Screenshots of every screen are in #19.
+
+## Screens
+
+| Store | Shows |
+| --- | --- |
+| No store file yet | Create Store (a password, said plainly that there is no recovery) and Open Store for a copy from another computer ([moving the store](moving-the-store.md)) |
+| Locked | The password, and Open Anyway when the file is older than the copy this machine last opened (ADR-002) |
+| Unlocked | Hosts, the host form, Keys and Settings |
+
+Until the store is unlocked every path shows the first two screens: host names and addresses are encrypted too.
+
+| Screen | What it does |
+| --- | --- |
+| Hosts | One row per host: name, `user@address`, status and an on and off switch. The reason shows under a row that failed, reconnects or could not be turned on, with Retry on a failed one. The row menu has Edit, Test Connection and Remove (asked twice) |
+| Add Host, Edit Host | The [host fields](hosts.md). Stored secrets are never shown: the form keeps, changes or removes them. Scan Host Keys lists the offered fingerprints to compare and trust. Test Connection signs in once with the form as it is, saved or not |
+| Keys | Generate (shows the public key for `authorized_keys`), Import File, a PKCS#11 token key, Remove |
+| Settings | Control path, When Locked, Lock After Idle, Start at Login, Keys, Change Password, Export Store, Open Another Store |
+
+The window reads the store's state and every host's status once a second while it is open, and at once after each action.
+
+## Turning Hosts On
+
+A switch turns a host on through [connections](connections.md) and remembers it in `settings.json` (`enabled`, host ids, per machine). After each unlock SSHable turns the remembered hosts back on, each on its own thread. A host that fails to come on is turned off again and keeps the reason on its row until it is turned on again. Opening another store turns every host off first, since the ids belong to the old store.
+
+## Tray
+
+| Part | Shows |
+| --- | --- |
+| Icon | The app icon with a dot: none when no enabled host is connected, green when one is connected, red when an enabled host failed, reconnects or waits for the unlock. The tooltip says the same |
+| Menu | Show SSHable, one check item per host (`NAS (Connected)`) to turn it on and off, Lock (Unlock while locked, which opens the window), Quit |
+
+While locked the menu lists no hosts. The tray reads the states once a second and rebuilds the menu only when something changed. Closing the window hides it while there is a tray, and enabled hosts stay connected; Quit closes every connection. On a desktop without a tray (GNOME without the AppIndicator extension) closing the window quits.
+
+## What Reaches the Web View
+
+| Direction | What |
+| --- | --- |
+| To the web view | Host summaries (whether a password or TOTP secret is stored, never the value), key summaries with public keys, pinned host keys, settings, failures as plain sentences |
+| From the web view | Forms: a secret only when the person typed it, sent as keep, clear or set |
+| Never | Stored secret values, private keys and file paths: Open Store, Export Store and Import File show the file picker from Rust, which reads and writes the files itself |
+
+Each command runs on a blocking thread, since unlocking takes about a second and a sign-in up to 45. The commands are listed in `packages/native/src/app/commands.rs` and typed in `apps/web/src/api.ts`.
+
+## Not Yet
+
+- Unlock with a hardware key (#15) and Touch Your Key (#35) wait for hardware key support.
+- Quick secrets (#26).

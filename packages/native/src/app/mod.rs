@@ -1,0 +1,473 @@
+//! The window's backend (#19): one [`App`] holds the settings, the store and the connections, and
+//! answers the commands the web app invokes (`commands.rs`) and the tray (`apps/dap`). Views
+//! sent to the web view carry no secret: hosts and keys go out as summaries.
+
+mod commands;
+mod views;
+
+pub use crate::app::commands::handler;
+pub use crate::app::views::{
+    Failure, Glance, HostForm, HostView, KeyForm, KeyView, Row, ScanView, SecretChange, SecretForm,
+    SecretView, SettingsForm, Status, StoreState, TrayHost, TrayView,
+};
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use zeroize::Zeroizing;
+
+use crate::connect::{ConnectError, Connections, Login, State};
+use crate::control::ControlPath;
+use crate::scan::scan;
+use crate::settings::{Settings, WhileLocked};
+use crate::store::{Cost, KeyInput, Seen, Store, StoreError};
+
+/// The largest key file Import Key reads: an RSA 16384 key file is about 13 KiB.
+const KEY_FILE_LIMIT: u64 = 64 * 1024;
+
+/// Where the app keeps its files: the settings, the seen epochs, the runtime folder of its
+/// sockets, and its own binary for the askpass helper (ADR-001).
+pub struct Paths {
+    pub settings: PathBuf,
+    pub seen: PathBuf,
+    pub runtime: PathBuf,
+    pub helper: PathBuf,
+}
+
+/// The store as the window sees it: none yet, or open (locked or not).
+type Shared = Arc<Mutex<Option<Store>>>;
+
+pub struct App {
+    settings_path: PathBuf,
+    settings: Mutex<Settings>,
+    store: Shared,
+    seen: PathBuf,
+    cost: Cost,
+    connections: Connections,
+    /// Why the store file could not be opened at start, shown on the first screen.
+    problem: Mutex<Option<String>>,
+    /// The last failure of each host that is off, shown on its row until it is turned on again.
+    failures: Mutex<HashMap<String, String>>,
+}
+
+impl App {
+    /// The default paths under the XDG folders, or `None` when `HOME` or `XDG_RUNTIME_DIR` is
+    /// missing.
+    pub fn paths() -> Option<Paths> {
+        Some(Paths {
+            settings: Settings::path()?,
+            seen: Seen::path()?,
+            runtime: Connections::runtime()?,
+            helper: std::env::current_exe().ok()?,
+        })
+    }
+
+    /// Loads the settings, opens the store file locked when there is one, and starts the
+    /// connections, which read sign-ins from the unlocked store.
+    pub fn new(paths: Paths, cost: Cost) -> Result<Self, Failure> {
+        let settings = Settings::load(&paths.settings)?;
+        let store: Shared = Arc::new(Mutex::new(None));
+        let reading = Arc::clone(&store);
+        let connections =
+            Connections::new(&paths.runtime, paths.helper, move |id| login(&reading, id))?;
+        let app = Self {
+            settings_path: paths.settings,
+            settings: Mutex::new(settings),
+            store,
+            seen: paths.seen,
+            cost,
+            connections,
+            problem: Mutex::new(None),
+            failures: Mutex::new(HashMap::new()),
+        };
+        if let Some(path) = app.settings().store_path()
+            && path.exists()
+        {
+            match Store::open(&path, Seen::new(&app.seen), app.cost) {
+                Ok(opened) => *app.store() = Some(opened),
+                Err(error) => {
+                    tracing::warn!(error = %error, "native.app.store.open-failed");
+                    *guard(&app.problem) = Some(error.to_string());
+                }
+            }
+        }
+        Ok(app)
+    }
+
+    /// Everything the window shows.
+    pub fn status(&self) -> Status {
+        let path = self.settings().store_path();
+        // Views are taken under the store's lock, which is released before the connections are
+        // asked: their workers read sign-ins under the same lock.
+        let (mut hosts, keys) = {
+            let store = self.store();
+            let Some(opened) = store.as_ref() else {
+                return Status::missing(path, guard(&self.problem).clone());
+            };
+            let Ok(body) = opened.body() else {
+                return Status::locked(path);
+            };
+            let hosts: Vec<HostView> = body
+                .hosts
+                .iter()
+                .map(|host| HostView::new(host, false, Row::Off { failure: None }))
+                .collect();
+            (hosts, body.keys().unwrap_or_default())
+        };
+        let enabled = self.settings().enabled;
+        let failures = guard(&self.failures).clone();
+        for host in &mut hosts {
+            host.enabled = enabled.contains(&host.id);
+            host.row = Row::new(
+                self.connections.state(&host.id),
+                failures.get(&host.id).cloned(),
+            );
+        }
+        let keys = keys.into_iter().map(KeyView::from).collect();
+        Status::unlocked(path, hosts, keys)
+    }
+
+    /// What the tray shows: every host with its state while unlocked, and how the enabled
+    /// hosts are doing either way.
+    pub fn tray(&self) -> TrayView {
+        let enabled = self.settings().enabled;
+        let states: Vec<Option<State>> = enabled
+            .iter()
+            .map(|id| self.connections.state(id))
+            .collect();
+        let hosts = {
+            let store = self.store();
+            store
+                .as_ref()
+                .and_then(|opened| opened.body().ok())
+                .map(|body| body.hosts())
+        };
+        let locked = hosts.is_none();
+        let hosts = hosts
+            .unwrap_or_default()
+            .into_iter()
+            .map(|host| {
+                let row = Row::new(self.connections.state(&host.id), None);
+                TrayHost::new(host.id.clone(), host.name, enabled.contains(&host.id), &row)
+            })
+            .collect();
+        TrayView {
+            locked,
+            hosts,
+            glance: Glance::new(&states),
+        }
+    }
+
+    /// Creates a new store at the configured path and leaves it unlocked.
+    pub fn create(&self, password: &str) -> Result<(), Failure> {
+        let path = self.store_path()?;
+        let mut store = self.store();
+        if store.is_some() {
+            return Err(Failure::message("A store is already open."));
+        }
+        *store = Some(Store::create(
+            &path,
+            Seen::new(&self.seen),
+            self.cost,
+            password,
+        )?);
+        *guard(&self.problem) = None;
+        Ok(())
+    }
+
+    /// Unlocks the store; the caller then turns the [`App::waiting`] hosts back on. `anyway`
+    /// first forgets the newer copy this machine saw (Open Anyway, ADR-002).
+    pub fn unlock(&self, password: &str, anyway: bool) -> Result<(), Failure> {
+        let mut store = self.store();
+        let opened = store.as_mut().ok_or(StoreError::Locked)?;
+        if anyway {
+            opened.forget_seen()?;
+        }
+        Ok(opened.unlock(password)?)
+    }
+
+    /// Wipes the store from memory. Live connections follow `whileLocked` (#14): kept by
+    /// default, since the person may be using them, or all closed. Enabled hosts stay enabled
+    /// and come back after the unlock.
+    pub fn lock(&self) {
+        if let Some(opened) = self.store().as_mut() {
+            opened.lock();
+        }
+        let settings = self.settings();
+        if settings.while_locked == WhileLocked::CloseAll {
+            for id in &settings.enabled {
+                self.connections.disable(id);
+            }
+        }
+    }
+
+    /// Opens another store file (#20) and remembers it. Every host of the current store is
+    /// turned off first, since the ids belong to that store.
+    pub fn open(&self, path: &Path) -> Result<(), Failure> {
+        let opened = Store::open(path, Seen::new(&self.seen), self.cost)?;
+        let enabled = std::mem::take(&mut self.settings_mut().enabled);
+        for id in &enabled {
+            self.connections.disable(id);
+        }
+        // The old store's lock is released before the new path is saved.
+        *self.store() = Some(opened);
+        self.update(|settings| settings.store = Some(path.to_owned()))?;
+        *guard(&self.problem) = None;
+        guard(&self.failures).clear();
+        Ok(())
+    }
+
+    /// Writes a copy of the store for another machine (#20).
+    pub fn export(&self, to: &Path) -> Result<(), Failure> {
+        let store = self.store();
+        store.as_ref().ok_or(StoreError::Locked)?.export(to)?;
+        Ok(())
+    }
+
+    pub fn change_password(&self, current: &str, new: &str) -> Result<(), Failure> {
+        let mut store = self.store();
+        store
+            .as_mut()
+            .ok_or(StoreError::Locked)?
+            .change_password(current, new)?;
+        Ok(())
+    }
+
+    pub fn add_host(&self, form: HostForm) -> Result<String, Failure> {
+        let input = form.input();
+        Ok(self.unlocked()?.add_host(&input)?)
+    }
+
+    /// Saves the edit, then checks the connections, so an enabled host signs in again with the
+    /// new secrets when it needs to.
+    pub fn edit_host(&self, id: &str, form: HostForm) -> Result<(), Failure> {
+        let input = form.input();
+        self.unlocked()?.edit_host(id, &input)?;
+        self.connections.check();
+        Ok(())
+    }
+
+    /// Turns the host off and removes it from the store.
+    pub fn remove_host(&self, id: &str) -> Result<(), Failure> {
+        self.disable(id)?;
+        self.unlocked()?.remove_host(id)?;
+        Ok(())
+    }
+
+    /// Signs the host in and keeps its control socket (#17). Blocks until it is up or failed; a
+    /// failure leaves it off and is shown on its row.
+    pub fn enable(&self, id: &str) -> Result<(), Failure> {
+        guard(&self.failures).remove(id);
+        self.update(|settings| {
+            if !settings.enabled.iter().any(|enabled| enabled == id) {
+                settings.enabled.push(id.to_owned());
+            }
+        })?;
+        let control = self.settings().control_path;
+        self.connect(id, &control)
+    }
+
+    /// Closes the host's control socket and forgets that it was on.
+    pub fn disable(&self, id: &str) -> Result<(), Failure> {
+        self.connections.disable(id);
+        guard(&self.failures).remove(id);
+        self.update(|settings| settings.enabled.retain(|enabled| enabled != id))?;
+        Ok(())
+    }
+
+    /// Retry: checks every connection and retries the waiting ones now (#18).
+    pub fn retry(&self) {
+        self.connections.check();
+    }
+
+    /// Test Connection: signs in once with the form as it is, saved or not, then closes.
+    pub fn test(&self, id: Option<&str>, form: HostForm) -> Result<(), Failure> {
+        let input = form.input();
+        let login = {
+            let store = self.store();
+            let body = store.as_ref().ok_or(StoreError::Locked)?.body()?;
+            let host = body.draft(id, &input)?;
+            Login::new(&host, &body.keys)?
+        };
+        Ok(self.connections.test(login)?)
+    }
+
+    /// The host keys the server offers, for the form to accept.
+    pub fn scan(&self, address: &str, port: u16) -> Result<Vec<ScanView>, Failure> {
+        Ok(scan(address, port)?
+            .into_iter()
+            .map(ScanView::from)
+            .collect())
+    }
+
+    /// Adds a key and returns it, so a generated key's public key can be copied at once.
+    pub fn add_key(&self, form: KeyForm) -> Result<KeyView, Failure> {
+        self.add_input(&form.input())
+    }
+
+    fn add_input(&self, input: &KeyInput) -> Result<KeyView, Failure> {
+        let mut store = self.unlocked()?;
+        let id = store.add_key(input)?;
+        let key = store
+            .keys()?
+            .into_iter()
+            .find(|key| key.id == id)
+            .ok_or(StoreError::NotFound)?;
+        Ok(KeyView::from(key))
+    }
+
+    /// Imports the private key file at `path`, checked with `passphrase` when it is encrypted.
+    pub fn import_key(
+        &self,
+        name: String,
+        path: &Path,
+        passphrase: Option<Zeroizing<String>>,
+    ) -> Result<KeyView, Failure> {
+        let size = std::fs::metadata(path)?.len();
+        if size > KEY_FILE_LIMIT {
+            return Err(Failure::message("That file is too large to be an SSH key."));
+        }
+        let private = Zeroizing::new(
+            std::fs::read_to_string(path)
+                .map_err(|_| Failure::message("That file is not an OpenSSH private key."))?,
+        );
+        self.add_input(&KeyInput::Import {
+            name,
+            private,
+            passphrase,
+        })
+    }
+
+    pub fn remove_key(&self, id: &str) -> Result<(), Failure> {
+        Ok(self.unlocked()?.remove_key(id)?)
+    }
+
+    pub fn settings_form(&self) -> SettingsForm {
+        SettingsForm::from(&self.settings())
+    }
+
+    /// Saves the window's settings. A new control path applies to the next sign-in; the idle
+    /// timeout applies at the next poll.
+    pub fn save_settings(&self, form: SettingsForm) -> Result<(), Failure> {
+        let control = ControlPath::new(form.control_path).map_err(ConnectError::from)?;
+        self.update(|settings| {
+            settings.control_path = control;
+            settings.while_locked = form.while_locked;
+            settings.idle_lock_minutes = form.idle_lock_minutes;
+        })?;
+        Ok(())
+    }
+
+    /// The idle timeout now, for the lock triggers.
+    pub fn idle_lock(&self) -> Option<std::time::Duration> {
+        self.settings().idle_lock()
+    }
+
+    /// Closes every connection and removes every socket, as quitting does.
+    pub fn close(&self) {
+        self.connections.close();
+    }
+
+    /// The enabled hosts that are not running, to turn back on after an unlock with
+    /// [`App::reconnect`] (each may take a while), after checking the running ones.
+    pub fn waiting(&self) -> Vec<String> {
+        self.connections.check();
+        self.settings()
+            .enabled
+            .into_iter()
+            .filter(|id| self.connections.state(id).is_none())
+            .collect()
+    }
+
+    /// Turns an enabled host back on after an unlock; a failure turns it off.
+    pub fn reconnect(&self, id: &str) {
+        let control = self.settings().control_path;
+        let _ = self.connect(id, &control);
+    }
+
+    /// Enables `id`; a failure turns it off and is kept for its row.
+    fn connect(&self, id: &str, control: &ControlPath) -> Result<(), Failure> {
+        match self.connections.enable(id, control) {
+            Ok(()) => Ok(()),
+            Err(ConnectError::Cancelled) => Ok(()),
+            Err(error) => {
+                let message = error.to_string();
+                guard(&self.failures).insert(id.to_owned(), message.clone());
+                self.update(|settings| settings.enabled.retain(|enabled| enabled != id))?;
+                Err(Failure::message(message))
+            }
+        }
+    }
+
+    fn store(&self) -> MutexGuard<'_, Option<Store>> {
+        guard(&self.store)
+    }
+
+    /// The store while unlocked, held for one change.
+    fn unlocked(&self) -> Result<Unlocked<'_>, Failure> {
+        let store = self.store();
+        match store.as_ref() {
+            Some(opened) if !opened.is_locked() => Ok(Unlocked(store)),
+            _ => Err(StoreError::Locked.into()),
+        }
+    }
+
+    fn store_path(&self) -> Result<PathBuf, Failure> {
+        self.settings()
+            .store_path()
+            .ok_or_else(|| Failure::message("HOME is not set, so the store has no place."))
+    }
+
+    fn settings(&self) -> Settings {
+        guard(&self.settings).clone()
+    }
+
+    fn settings_mut(&self) -> MutexGuard<'_, Settings> {
+        guard(&self.settings)
+    }
+
+    /// Changes the settings and saves them.
+    fn update(&self, change: impl FnOnce(&mut Settings)) -> Result<(), Failure> {
+        let mut settings = self.settings_mut();
+        change(&mut settings);
+        settings.save(&self.settings_path)?;
+        Ok(())
+    }
+}
+
+/// The unlocked store behind its lock.
+struct Unlocked<'a>(MutexGuard<'a, Option<Store>>);
+
+impl std::ops::Deref for Unlocked<'_> {
+    type Target = Store;
+
+    fn deref(&self) -> &Store {
+        self.0.as_ref().expect("checked unlocked when taken")
+    }
+}
+
+impl std::ops::DerefMut for Unlocked<'_> {
+    fn deref_mut(&mut self) -> &mut Store {
+        self.0.as_mut().expect("checked unlocked when taken")
+    }
+}
+
+/// Host `id`'s sign-in from the unlocked store, for the connections.
+fn login(store: &Mutex<Option<Store>>, id: &str) -> Result<Login, ConnectError> {
+    let store = guard(store);
+    let body = store
+        .as_ref()
+        .and_then(|opened| opened.body().ok())
+        .ok_or(ConnectError::Locked)?;
+    let host = body.host(id).map_err(|_| ConnectError::Cancelled)?;
+    Login::new(host, &body.keys)
+}
+
+/// Takes a lock; a panic elsewhere leaves the data as it was, which is still usable.
+fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests;
