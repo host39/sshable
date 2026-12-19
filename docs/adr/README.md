@@ -10,4 +10,8 @@ To add a new ADR:
 
 ## Index
 
-No decisions recorded yet. ADR-001 (connection engine, #10) and ADR-002 (store format, #11) come next.
+| ADR | Decision |
+| --- | --- |
+| [001](./001-connection-engine.md) | System OpenSSH holds the connection as control master; SSHable answers its prompts through askpass, a private agent and `KnownHostsCommand`; Tauri 2 stack confirmed (#10) |
+
+ADR-002 (store format, #11) comes next.
