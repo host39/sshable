@@ -5,9 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Shared Rust for the SSHable desktop app: commands and app setup"
+description = "Shared Rust for the SSHable desktop app: app setup, settings and control sockets"
 
 [dependencies]
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tauri.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
