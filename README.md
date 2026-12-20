@@ -1,4 +1,15 @@
+<!-- markdownlint-disable MD033 MD041 -->
+
+<div align="center">
+
+<img src="docs/brand/logo/svg/sshable-icon.svg" width="88" height="88" alt="" />
+
 # SSHable
+
+[![CI](https://github.com/host39/sshable/actions/workflows/ci.yml/badge.svg)](https://github.com/host39/sshable/actions/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/host39/sshable)](LICENSE)
+
+</div>
 
 SSHable is a small local app that remembers how to sign in to every machine in a homelab and keeps an SSH connection open for each host you switch on, so `ssh` in the terminal goes through without a password, code or key. All credentials live in one strongly encrypted file on your own computer that you can copy to another machine. There is no server. Linux comes first, then macOS.
 
