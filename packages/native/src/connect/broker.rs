@@ -27,6 +27,8 @@ const REQUEST_LIMIT: u64 = 4096;
 /// The longest prompt text kept for the person when SSHable refuses it, in characters.
 const PROMPT_LENGTH: usize = 200;
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// How `ssh` asks for a PKCS#11 token's PIN, exactly.
+const PIN_PROMPT: &str = "Enter PIN for ";
 
 /// The secrets one master may be given, wiped when its sign-in ends.
 pub(crate) struct Session {
@@ -222,11 +224,22 @@ fn once(count: &mut u8, secret: Option<Zeroizing<String>>) -> Option<Zeroizing<S
 
 /// Sorts a prompt by its words. Passphrase and new password prompts are never answered: the
 /// passphrase stays inside SSHable and SSHable never changes a password.
+///
+/// The token PIN goes only to `ssh`'s own prompt (`ssh-pkcs11.c`), which starts with
+/// [`PIN_PROMPT`]. A keyboard-interactive prompt carries the server's text after `(user@host) `
+/// (`sshconnect2.c`), so a server that asks for a PIN that way gets nothing: the PIN unlocks a
+/// local token and never leaves the machine.
 fn classify(prompt: &str) -> Prompt {
+    if prompt.starts_with(PIN_PROMPT) {
+        return Prompt::Pin;
+    }
     let lower = question(prompt).to_lowercase();
-    if lower.contains("enter pin for") {
-        Prompt::Pin
-    } else if lower.contains("passphrase") || lower.contains("new password") {
+    if lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word == "pin")
+        || lower.contains("passphrase")
+        || lower.contains("new password")
+    {
         Prompt::Unknown
     } else if ["verification code", "one-time", "otp", "token"]
         .iter()
@@ -302,6 +315,14 @@ mod tests {
             ("Enter OTP: ", Prompt::Code),
             ("Token: ", Prompt::Code),
             ("Enter PIN for 'SoftHSM token': ", Prompt::Pin),
+            // Keyboard-interactive: the server's text, never the token PIN.
+            (
+                "(alice@nas) Enter PIN for 'SoftHSM token': ",
+                Prompt::Unknown,
+            ),
+            ("(alice@nas) PIN: ", Prompt::Unknown),
+            ("(alice@nas) Keep typing: password ", Prompt::Password),
+            (" Enter PIN for 'SoftHSM token': ", Prompt::Unknown),
             (
                 "Enter passphrase for key '/home/alice/.ssh/id_ed25519': ",
                 Prompt::Unknown,
@@ -342,6 +363,23 @@ mod tests {
             Some("Enter passphrase for key:")
         );
         assert!(session.answer("other", "").is_none());
+    }
+
+    #[test]
+    fn gives_the_token_pin_only_to_ssh() {
+        let mut session = session();
+        session.pin = Some(Zeroizing::new("123456".to_owned()));
+        // A server that turned down the key asks for the PIN through keyboard-interactive.
+        assert!(
+            session
+                .answer("ask", "(alice@nas) Enter PIN for 'SoftHSM token': ")
+                .is_none()
+        );
+        assert_eq!(session.notes.pins, 0);
+        let pin = session
+            .answer("ask", "Enter PIN for 'SoftHSM token': ")
+            .expect("pin");
+        assert_eq!(pin.as_str(), "123456");
     }
 
     #[test]

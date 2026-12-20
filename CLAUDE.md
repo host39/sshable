@@ -14,6 +14,7 @@ Run these yourself from the repo root to verify work. Every Rust command needs W
 | `make type-check` | `cargo check` (all targets, all features) + `tsc` |
 | `make test` | `cargo test --workspace` + TypeScript tests |
 | `make boundaries` | Crate dependency rules in `boundaries.config.mjs` |
+| `make audit` | Dependency advisories, licenses and sources (`deny.toml`, cargo-deny) + `pnpm audit --prod` |
 | `make check` | format + lint + type-check + test + boundaries |
 | `make build` | The Linux `.deb` and AppImage |
 

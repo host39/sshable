@@ -760,7 +760,7 @@ impl Shared {
         let _ = child.wait();
         let output = stderr.join().unwrap_or_default();
         if let Err(error) = control.clear(&target, &path) {
-            tracing::warn!(error = %error, "native.control.clear-failed");
+            tracing::warn!(reason = error.code(), "native.control.clear-failed");
         }
         Err(match outcome {
             Outcome::Timeout => ConnectError::Timeout,
@@ -1002,7 +1002,7 @@ fn stop(mut master: Master) {
     }
     let _ = master.child.wait();
     if let Err(error) = master.control.clear(&master.target, &master.path) {
-        tracing::warn!(error = %error, "native.control.clear-failed");
+        tracing::warn!(reason = error.code(), "native.control.clear-failed");
     }
 }
 
