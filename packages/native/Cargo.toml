@@ -8,6 +8,7 @@ license.workspace = true
 description = "Shared Rust for the SSHable desktop app: app setup, settings, control sockets, connections and the encrypted store"
 
 [dependencies]
+arboard.workspace = true
 data-encoding.workspace = true
 hmac.workspace = true
 region.workspace = true

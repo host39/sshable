@@ -1,19 +1,21 @@
 use super::*;
 
 use crate::app::views::SecretChange;
+use crate::clipboard::tests::FakeBoard;
 
 const CHEAP: Cost = Cost::fixed(19 * 1024, 1);
 const PASSWORD: &str = "correct horse battery staple";
 
-/// A throwaway home: settings, seen epochs, runtime folder and store under one folder.
-struct Scratch(PathBuf);
+/// A throwaway home: settings, seen epochs, runtime folder and store under one folder, and a
+/// clipboard in memory.
+struct Scratch(PathBuf, FakeBoard);
 
 impl Scratch {
     fn new(name: &str) -> Self {
         let root = std::env::temp_dir().join(format!("sshable-app-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("scratch folder");
-        Self(root)
+        Self(root, FakeBoard::default())
     }
 
     /// An app whose store lives in the scratch folder.
@@ -34,6 +36,7 @@ impl Scratch {
                 helper: PathBuf::from("/bin/false"),
             },
             CHEAP,
+            Box::new(self.1.clone()),
         )
         .expect("app")
     }
@@ -245,4 +248,109 @@ fn imports_a_key_file_checked_with_its_passphrase() {
     let large = scratch.0.join("large");
     std::fs::write(&large, vec![b'a'; 70 * 1024]).expect("written");
     assert!(app.import_key("large".to_owned(), &large, None).is_err());
+}
+
+#[test]
+fn quick_secrets_wait_for_a_connected_host_and_never_leave_in_views() {
+    let scratch = Scratch::new("quick");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    let id = app
+        .add_host(HostForm {
+            secrets: vec![SecretForm {
+                id: None,
+                name: "Root Password".to_owned(),
+                value: Some("root-secret-value".to_owned()),
+            }],
+            ..form("router")
+        })
+        .expect("added");
+    let secret = app.status().hosts[0].secrets[0].id.clone();
+
+    let json = serde_json::to_string(&app.status()).expect("serialized");
+    assert!(json.contains("Root Password"), "names are listed");
+    assert!(!json.contains("root-secret-value"), "values never are");
+    let store = std::fs::read(scratch.0.join("data/store.sshable")).expect("store file");
+    for text in ["Root Password", "root-secret-value"] {
+        assert!(
+            !store
+                .windows(text.len())
+                .any(|window| window == text.as_bytes()),
+            "the store file holds no {text}"
+        );
+    }
+
+    // Nothing is connected: the picker lists nothing and nothing reaches the clipboard.
+    assert_eq!(
+        app.picker(),
+        PickerView {
+            locked: false,
+            hosts: Vec::new()
+        }
+    );
+    let failure = app.copy(&id, &secret).expect_err("not connected");
+    assert_eq!(failure.message, "That host is not connected.");
+    assert_eq!(scratch.1.text(), None);
+    assert_eq!(app.repeat(), Repeat::Nothing);
+
+    app.lock();
+    assert!(app.picker().locked);
+    assert_eq!(app.repeat(), Repeat::Locked);
+}
+
+#[test]
+fn saves_quick_secret_settings_and_sets_up_the_shortcuts() {
+    let scratch = Scratch::new("quick-settings");
+    let app = scratch.app();
+    let bound = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&bound);
+    app.keys(Box::new(move |shortcuts: &Shortcuts| {
+        seen.lock().expect("bound").push(shortcuts.pick.clone());
+        Err("Bind the commands in the desktop.".to_owned())
+    }));
+    assert_eq!(*bound.lock().expect("bound"), ["Ctrl+Alt+K"]);
+    let settings = app.settings_form();
+    assert_eq!(settings.clipboard_seconds, 30);
+    assert_eq!(
+        settings.shortcut_note.as_deref(),
+        Some("Bind the commands in the desktop.")
+    );
+
+    let changed = SettingsForm {
+        shortcuts: Shortcuts {
+            pick: " Super+P ".to_owned(),
+            repeat: "Super+R".to_owned(),
+        },
+        clipboard_seconds: 90,
+        ..settings.clone()
+    };
+    app.save_settings(changed).expect("saved");
+    assert_eq!(*bound.lock().expect("bound"), ["Ctrl+Alt+K", "Super+P"]);
+    assert_eq!(app.settings_form().clipboard_seconds, 90);
+    // Saving the same shortcuts again leaves them set up.
+    app.save_settings(app.settings_form()).expect("saved");
+    assert_eq!(bound.lock().expect("bound").len(), 2);
+
+    for bad in [
+        SettingsForm {
+            clipboard_seconds: 4,
+            ..settings.clone()
+        },
+        SettingsForm {
+            shortcuts: Shortcuts {
+                pick: "Ctrl+Alt+K".to_owned(),
+                repeat: "ctrl+alt+k".to_owned(),
+            },
+            ..settings.clone()
+        },
+        SettingsForm {
+            shortcuts: Shortcuts {
+                pick: " ".to_owned(),
+                repeat: "Ctrl+Alt+J".to_owned(),
+            },
+            ..settings
+        },
+    ] {
+        assert!(app.save_settings(bad).is_err());
+    }
 }

@@ -17,7 +17,8 @@ Until the store is unlocked every path shows the first two screens: host names a
 | Hosts | One row per host: name, `user@address`, status and an on and off switch. The reason shows under a row that failed, reconnects or could not be turned on, with Retry on a failed one. The row menu has Edit, Test Connection and Remove (asked twice) |
 | Add Host, Edit Host | The [host fields](hosts.md). Stored secrets are never shown: the form keeps, changes or removes them. Scan Host Keys lists the offered fingerprints to compare and trust. Test Connection signs in once with the form as it is, saved or not |
 | Keys | Generate (shows the public key for `authorized_keys`), Import File, a PKCS#11 token key, Remove |
-| Settings | Control path, When Locked, Lock After Idle, Start at Login, Keys, Change Password, Export Store, Open Another Store |
+| Settings | Control path, When Locked, Lock After Idle, [quick secret](quick-secrets.md) shortcuts and clipboard time, Start at Login, Keys, Change Password, Export Store, Open Another Store |
+| Quick secret picker | A second, borderless window the pick shortcut opens ([quick secrets](quick-secrets.md)) |
 
 The window reads the store's state and every host's status once a second while it is open, and at once after each action.
 
@@ -40,11 +41,10 @@ While locked the menu lists no hosts. The tray reads the states once a second an
 | --- | --- |
 | To the web view | Host summaries (whether a password or TOTP secret is stored, never the value), key summaries with public keys, pinned host keys, settings, failures as plain sentences |
 | From the web view | Forms: a secret only when the person typed it, sent as keep, clear or set |
-| Never | Stored secret values, private keys and file paths: Open Store, Export Store and Import File show the file picker from Rust, which reads and writes the files itself |
+| Never | Stored secret values (quick secrets too: the picker sends ids and Rust copies), private keys and file paths: Open Store, Export Store and Import File show the file picker from Rust, which reads and writes the files itself |
 
 Each command runs on a blocking thread, since unlocking takes about a second and a sign-in up to 45. The commands are listed in `packages/native/src/app/commands.rs` and typed in `apps/web/src/api.ts`.
 
 ## Not Yet
 
 - Unlock with a hardware key (#15) and Touch Your Key (#35) wait for hardware key support.
-- Quick secrets (#26).

@@ -1,5 +1,5 @@
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { api, failureText, type SettingsForm, type WhileLocked } from "@web/api";
+import { api, failureText, type SettingsView, type WhileLocked } from "@web/api";
 import Button from "@web/components/Button/Button";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { log } from "@web/logging";
@@ -12,7 +12,7 @@ type Note = { text: string; error: boolean };
 
 /** Per machine settings, the store's password and moving the store to another computer. */
 const SettingsPage: FC = () => {
-  const [form, setForm] = useState<SettingsForm | null>(null);
+  const [form, setForm] = useState<SettingsView | null>(null);
   const [login, setLogin] = useState(false);
 
   useEffect(() => {
@@ -35,7 +35,7 @@ const SettingsPage: FC = () => {
           Done
         </Link>
       </header>
-      {form && <Connections initial={form} />}
+      {form && <Preferences initial={form} onSaved={setForm} />}
       <StartAtLogin enabled={login} onChange={setLogin} />
       <Link
         to={path.keys}
@@ -63,73 +63,135 @@ const Panel: FC<{ title: string; children: ReactNode }> = ({ title, children }) 
   </div>
 );
 
-const Connections: FC<{ initial: SettingsForm }> = ({ initial }) => {
+type PreferencesProps = { initial: SettingsView; onSaved: (view: SettingsView) => void };
+
+/** Connections and quick secrets: two panels, each Save sends both. */
+const Preferences: FC<PreferencesProps> = ({ initial, onSaved }) => {
   const [controlPath, setControlPath] = useState(initial.controlPath);
   const [whileLocked, setWhileLocked] = useState<WhileLocked>(initial.whileLocked);
   const [idle, setIdle] = useState(String(initial.idleLockMinutes));
-  const [note, setNote] = useState<Note | null>(null);
+  const [pick, setPick] = useState(initial.shortcuts.pick);
+  const [repeat, setRepeat] = useState(initial.shortcuts.repeat);
+  const [seconds, setSeconds] = useState(String(initial.clipboardSeconds));
+  const [saved, setSaved] = useState<{ panel: string; note: Note } | null>(null);
 
-  const save = async (event: FormEvent) => {
+  const save = (panel: string) => async (event: FormEvent) => {
     event.preventDefault();
-    setNote(null);
+    setSaved(null);
     try {
       await api.saveSettings({
         controlPath: controlPath.trim(),
         whileLocked,
         idleLockMinutes: Number(idle),
+        shortcuts: { pick: pick.trim(), repeat: repeat.trim() },
+        clipboardSeconds: Number(seconds),
       });
-      setNote({ text: "Saved.", error: false });
+      onSaved(await api.settings());
+      setSaved({ panel, note: { text: "Saved.", error: false } });
     } catch (failure) {
-      setNote({ text: failureText(failure), error: true });
+      setSaved({ panel, note: { text: failureText(failure), error: true } });
     }
   };
+  const note = (panel: string) => (saved?.panel === panel ? saved.note : null);
 
   return (
-    <form onSubmit={save}>
-      <Panel title="Connections">
-        <label className="field-label">
-          Control Path
-          <input
-            className="field mono"
-            value={controlPath}
-            spellCheck={false}
-            onChange={(event) => setControlPath(event.target.value)}
-            required
-          />
-          <span className="hint font-normal">
-            Where the sockets go. Hosts already on keep theirs until turned off.
+    <>
+      <form onSubmit={save("connections")}>
+        <Panel title="Connections">
+          <label className="field-label">
+            Control Path
+            <input
+              className="field mono"
+              value={controlPath}
+              spellCheck={false}
+              onChange={(event) => setControlPath(event.target.value)}
+              required
+            />
+            <span className="hint font-normal">
+              Where the sockets go. Hosts already on keep theirs until turned off.
+            </span>
+          </label>
+          <label className="field-label">
+            When Locked
+            <select
+              className="field"
+              value={whileLocked}
+              onChange={(event) => setWhileLocked(event.target.value as WhileLocked)}
+            >
+              <option value="keepOpen">Keep Connections Open</option>
+              <option value="closeAll">Close Connections</option>
+            </select>
+          </label>
+          <label className="field-label">
+            Lock After Idle (Minutes)
+            <input
+              className="field"
+              type="number"
+              min={0}
+              max={1440}
+              value={idle}
+              onChange={(event) => setIdle(event.target.value)}
+              required
+            />
+            <span className="hint font-normal">0 never locks on idle.</span>
+          </label>
+          <Message note={note("connections")} />
+          <Button type="submit" className="self-start">
+            Save
+          </Button>
+        </Panel>
+      </form>
+      <form onSubmit={save("quick")}>
+        <Panel title="Quick Secrets">
+          <div className="flex gap-3">
+            <label className="field-label flex-1">
+              Pick Shortcut
+              <input
+                className="field"
+                value={pick}
+                spellCheck={false}
+                onChange={(event) => setPick(event.target.value)}
+                required
+              />
+            </label>
+            <label className="field-label flex-1">
+              Repeat Shortcut
+              <input
+                className="field"
+                value={repeat}
+                spellCheck={false}
+                onChange={(event) => setRepeat(event.target.value)}
+                required
+              />
+            </label>
+          </div>
+          <span className="hint">
+            Pick opens the list of the connected hosts' quick secrets; Repeat copies the last one
+            again. Write keys like Ctrl+Alt+K.
           </span>
-        </label>
-        <label className="field-label">
-          When Locked
-          <select
-            className="field"
-            value={whileLocked}
-            onChange={(event) => setWhileLocked(event.target.value as WhileLocked)}
-          >
-            <option value="keepOpen">Keep Connections Open</option>
-            <option value="closeAll">Close Connections</option>
-          </select>
-        </label>
-        <label className="field-label">
-          Lock After Idle (Minutes)
-          <input
-            className="field"
-            type="number"
-            min={0}
-            max={1440}
-            value={idle}
-            onChange={(event) => setIdle(event.target.value)}
-            required
-          />
-          <span className="hint font-normal">0 never locks on idle.</span>
-        </label>
-        <Message note={note} />
-        <Button type="submit" className="self-start">
-          Save
-        </Button>
-      </Panel>
-    </form>
+          {initial.shortcutNote && <p className="hint">{initial.shortcutNote}</p>}
+          <label className="field-label">
+            Clear Clipboard After (Seconds)
+            <input
+              className="field"
+              type="number"
+              min={5}
+              max={600}
+              value={seconds}
+              onChange={(event) => setSeconds(event.target.value)}
+              required
+            />
+            <span className="hint font-normal">
+              Only while the clipboard still holds the secret.
+            </span>
+          </label>
+          <Message note={note("quick")} />
+          <Button type="submit" className="self-start">
+            Save
+          </Button>
+        </Panel>
+      </form>
+    </>
   );
 };
 

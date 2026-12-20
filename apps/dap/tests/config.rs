@@ -9,12 +9,18 @@ fn config() -> Value {
 }
 
 #[test]
-fn opens_one_small_window() {
+fn opens_a_small_window_and_a_hidden_picker() {
     let config = config();
     let windows = config["app"]["windows"].as_array().expect("windows list");
-    assert_eq!(windows.len(), 1);
+    assert_eq!(windows.len(), 2);
     assert_eq!(windows[0]["label"], sshable_native::MAIN);
     assert!(windows[0]["width"].as_u64().expect("width") <= 480);
+    // The quick secret picker (#26) waits hidden for its shortcut, above other windows.
+    let picker = &windows[1];
+    assert_eq!(picker["label"], sshable_native::PICKER);
+    assert_eq!(picker["visible"], false);
+    assert_eq!(picker["alwaysOnTop"], true);
+    assert_eq!(picker["skipTaskbar"], true);
 }
 
 #[test]

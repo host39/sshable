@@ -7,6 +7,12 @@ import {
   type SecretChange,
 } from "@web/api";
 import Button from "@web/components/Button/Button";
+import {
+  type QuickSecretDraft,
+  QuickSecrets,
+  secretDrafts,
+  secretForms,
+} from "@web/components/Hosts/QuickSecrets";
 import { SecretField } from "@web/components/Hosts/SecretField";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import path from "@web/routes/path";
@@ -46,6 +52,7 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
   const [totp, setTotp] = useState<SecretChange>({ action: "keep" });
   const [key, setKey] = useState(host?.key ?? "");
   const [pinned, setPinned] = useState<HostKey[]>(host?.hostKeys ?? []);
+  const [secrets, setSecrets] = useState<QuickSecretDraft[]>(() => secretDrafts(host));
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<Note | null>(null);
   const keys = status?.keys ?? [];
@@ -59,11 +66,7 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
     password: settle(password),
     totp: settle(totp),
     key: key === "" ? null : key,
-    secrets: (host?.secrets ?? []).map((secret) => ({
-      id: secret.id,
-      name: secret.name,
-      value: null,
-    })),
+    secrets: secretForms(secrets),
     hostKeys: pinned.map((item) => item.key),
   });
 
@@ -190,6 +193,8 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
             Manage Keys
           </Link>
         </div>
+
+        <QuickSecrets secrets={secrets} onChange={setSecrets} />
 
         <HostKeys
           address={address.trim()}

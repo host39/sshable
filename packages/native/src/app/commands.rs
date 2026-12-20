@@ -4,10 +4,17 @@
 use std::path::PathBuf;
 
 use tauri::ipc::Invoke;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
-use crate::app::{App, Failure, HostForm, KeyForm, KeyView, ScanView, SettingsForm, Status};
+use crate::app::{
+    App, Failure, HostForm, KeyForm, KeyView, PickerView, Repeat, ScanView, SettingsForm, Status,
+};
+
+/// The label of the quick secret picker window (`tauri.conf.json`).
+pub const PICKER: &str = "picker";
+/// Sent to the picker each time it opens, so it reads the list again.
+const PICKER_OPENED: &str = "picker-opened";
 
 /// The handler `apps/dap` installs with `invoke_handler`.
 pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
@@ -32,7 +39,46 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         remove_key,
         settings,
         save_settings,
+        picker,
+        copy_secret,
+        hide_picker,
     ]
+}
+
+/// The pick shortcut (#26): opens the picker, or the window to unlock while the store is locked.
+pub fn pick<R: Runtime>(app: &AppHandle<R>) {
+    if app.state::<App>().picker().locked {
+        crate::show(app);
+        return;
+    }
+    let Some(window) = app.get_webview_window(PICKER) else {
+        return;
+    };
+    let shown = window
+        .center()
+        .and_then(|()| window.show())
+        .and_then(|()| window.set_focus())
+        .and_then(|()| window.emit_to(PICKER, PICKER_OPENED, ()));
+    if let Err(error) = shown {
+        tracing::warn!(error = %error, "native.picker.show-failed");
+    }
+}
+
+/// The repeat shortcut (#26): copies the last pick again, or opens the window to unlock.
+pub fn repeat<R: Runtime>(app: &AppHandle<R>) {
+    match app.state::<App>().repeat() {
+        Repeat::Copied => {}
+        Repeat::Locked => crate::show(app),
+        Repeat::Nothing => tracing::info!("native.quick-secrets.repeat-skipped"),
+    }
+}
+
+fn hide<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window(PICKER)
+        && let Err(error) = window.hide()
+    {
+        tracing::warn!(error = %error, "native.picker.hide-failed");
+    }
 }
 
 /// Runs `job` with the app on a blocking thread.
@@ -224,4 +270,23 @@ async fn settings(handle: AppHandle) -> Result<SettingsForm, Failure> {
 #[tauri::command]
 async fn save_settings(handle: AppHandle, form: SettingsForm) -> Result<(), Failure> {
     run(handle, move |app| app.save_settings(form)).await
+}
+
+#[tauri::command]
+async fn picker(handle: AppHandle) -> Result<PickerView, Failure> {
+    run(handle, |app| Ok(app.picker())).await
+}
+
+/// Copies a quick secret and closes the picker. The value never reaches the web view.
+#[tauri::command]
+async fn copy_secret(handle: AppHandle, host_id: String, secret_id: String) -> Result<(), Failure> {
+    let hiding = handle.clone();
+    run(handle, move |app| app.copy(&host_id, &secret_id)).await?;
+    hide(&hiding);
+    Ok(())
+}
+
+#[tauri::command]
+fn hide_picker(handle: AppHandle) {
+    hide(&handle);
 }

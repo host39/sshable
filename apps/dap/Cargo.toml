@@ -16,15 +16,19 @@ path = "src/main.rs"
 tauri-build.workspace = true
 
 [dependencies]
+serde.workspace = true
 sshable-native.workspace = true
 tauri.workspace = true
 tauri-plugin-autostart.workspace = true
 tauri-plugin-dialog.workspace = true
+tauri-plugin-global-shortcut.workspace = true
 tauri-plugin-single-instance.workspace = true
 tracing.workspace = true
+zbus.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+zeroize.workspace = true

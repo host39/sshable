@@ -10,9 +10,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sshable_native::{
-    Body, ConnectError, Connections, ControlPath, Cost, Host, Key, KeyKind, Login, Seen, State,
-    Store, Target, Totp, scan,
+    App, Board, Body, ConnectError, Connections, ControlPath, Cost, Host, HostForm, Key, KeyKind,
+    Login, Paths, Repeat, SecretChange, SecretForm, Seen, Settings, State, Store, Target, Totp,
+    scan,
 };
+use zeroize::Zeroizing;
 
 const ADDRESS: &str = "127.0.0.1";
 const PORT: u16 = 2222;
@@ -654,4 +656,99 @@ fn an_exported_store_connects_on_another_machine() {
         terminal(&control, &host.user).as_deref(),
         Some("sshable-pw")
     );
+}
+
+/// A clipboard in memory, shared with the test.
+#[derive(Clone, Default)]
+struct Clip(Arc<Mutex<Option<String>>>);
+
+impl Clip {
+    fn text(&self) -> Option<String> {
+        self.0.lock().expect("clip").clone()
+    }
+}
+
+impl Board for Clip {
+    fn copy(&mut self, text: &str) -> Result<(), String> {
+        *self.0.lock().expect("clip") = Some(text.to_owned());
+        Ok(())
+    }
+
+    fn read(&mut self) -> Option<Zeroizing<String>> {
+        self.text().map(Zeroizing::new)
+    }
+
+    fn clear(&mut self) {
+        *self.0.lock().expect("clip") = None;
+    }
+}
+
+/// Quick secrets through the whole app (#26): the picker lists the connected host's secrets, a
+/// pick copies one, repeat copies it again, and turning the host off or locking ends that.
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn quick_secrets_of_a_connected_host() {
+    let scratch = Scratch::new("quick");
+    let settings = scratch.0.join("settings.json");
+    Settings {
+        control_path: scratch.control(),
+        store: Some(scratch.0.join("store.sshable")),
+        ..Settings::default()
+    }
+    .save(&settings)
+    .expect("settings");
+    let clip = Clip::default();
+    let app = App::new(
+        Paths {
+            settings,
+            seen: scratch.0.join("seen.json"),
+            runtime: scratch.0.join("run"),
+            helper: PathBuf::from(env!("CARGO_BIN_EXE_sshable")),
+        },
+        Cost::fixed(19 * 1024, 1),
+        Box::new(clip.clone()),
+    )
+    .expect("app");
+    app.create("store password").expect("created");
+    let id = app
+        .add_host(HostForm {
+            name: "pw".to_owned(),
+            address: ADDRESS.to_owned(),
+            port: PORT,
+            user: "sshable-pw".to_owned(),
+            password: SecretChange::Set(PASSWORD.to_owned()),
+            totp: SecretChange::Keep,
+            key: None,
+            secrets: vec![SecretForm {
+                id: None,
+                name: "Root Password".to_owned(),
+                value: Some("quick root secret".to_owned()),
+            }],
+            host_keys: host_keys().to_vec(),
+        })
+        .expect("added");
+
+    app.enable(&id).expect("signed in");
+    let picker = app.picker();
+    assert_eq!(picker.hosts.len(), 1);
+    let secret = picker.hosts[0].secrets[0].id.clone();
+    assert_eq!(picker.hosts[0].secrets[0].name, "Root Password");
+
+    app.copy(&id, &secret).expect("copied");
+    assert_eq!(clip.text().as_deref(), Some("quick root secret"));
+    *clip.0.lock().expect("clip") = Some("the person's own copy".to_owned());
+    assert_eq!(app.repeat(), Repeat::Copied);
+    assert_eq!(clip.text().as_deref(), Some("quick root secret"));
+
+    app.disable(&id).expect("disabled");
+    assert_eq!(app.repeat(), Repeat::Nothing, "repeat ends with the host");
+    assert!(app.picker().hosts.is_empty());
+
+    app.enable(&id).expect("signed in again");
+    app.copy(&id, &secret).expect("copied");
+    app.lock();
+    assert_eq!(clip.text(), None, "locking clears the copy");
+    app.unlock("store password", false).expect("unlocked");
+    assert_eq!(app.repeat(), Repeat::Nothing, "locking forgets the pick");
+    app.close();
 }

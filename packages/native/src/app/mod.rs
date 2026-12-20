@@ -5,23 +5,29 @@
 mod commands;
 mod views;
 
-pub use crate::app::commands::handler;
+pub use crate::app::commands::{PICKER, handler, pick, repeat};
 pub use crate::app::views::{
-    Failure, Glance, HostForm, HostView, KeyForm, KeyView, Row, ScanView, SecretChange, SecretForm,
-    SecretView, SettingsForm, Status, StoreState, TrayHost, TrayView,
+    Failure, Glance, HostForm, HostView, KeyForm, KeyView, PickerHost, PickerView, Repeat, Row,
+    ScanView, SecretChange, SecretForm, SecretView, SettingsForm, Status, StoreState, TrayHost,
+    TrayView,
 };
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use zeroize::Zeroizing;
 
+use crate::clipboard::{Board, Clipboard};
 use crate::connect::{ConnectError, Connections, Login, State};
 use crate::control::ControlPath;
 use crate::scan::scan;
-use crate::settings::{Settings, WhileLocked};
+use crate::settings::{Settings, Shortcuts, WhileLocked};
 use crate::store::{Cost, KeyInput, Seen, Store, StoreError};
+
+/// Sets up the global shortcuts of quick secrets (`apps/dap`): `Err` says why they do not work
+/// or what the person has to do instead, for the settings page.
+pub type Bind = Box<dyn Fn(&Shortcuts) -> Result<(), String> + Send + Sync>;
 
 /// The largest key file Import Key reads: an RSA 16384 key file is about 13 KiB.
 const KEY_FILE_LIMIT: u64 = 64 * 1024;
@@ -49,6 +55,12 @@ pub struct App {
     problem: Mutex<Option<String>>,
     /// The last failure of each host that is off, shown on its row until it is turned on again.
     failures: Mutex<HashMap<String, String>>,
+    clipboard: Clipboard,
+    /// The host and secret ids of the last quick secret picked, for the repeat shortcut. Never
+    /// the value: repeat reads it from the unlocked store again.
+    last: Mutex<Option<(String, String)>>,
+    bind: OnceLock<Bind>,
+    shortcut_note: Mutex<Option<String>>,
 }
 
 impl App {
@@ -64,8 +76,8 @@ impl App {
     }
 
     /// Loads the settings, opens the store file locked when there is one, and starts the
-    /// connections, which read sign-ins from the unlocked store.
-    pub fn new(paths: Paths, cost: Cost) -> Result<Self, Failure> {
+    /// connections, which read sign-ins from the unlocked store. Quick secrets go to `board`.
+    pub fn new(paths: Paths, cost: Cost, board: Box<dyn Board>) -> Result<Self, Failure> {
         let settings = Settings::load(&paths.settings)?;
         let store: Shared = Arc::new(Mutex::new(None));
         let reading = Arc::clone(&store);
@@ -80,6 +92,10 @@ impl App {
             connections,
             problem: Mutex::new(None),
             failures: Mutex::new(HashMap::new()),
+            clipboard: Clipboard::new(board),
+            last: Mutex::new(None),
+            bind: OnceLock::new(),
+            shortcut_note: Mutex::new(None),
         };
         if let Some(path) = app.settings().store_path()
             && path.exists()
@@ -194,6 +210,8 @@ impl App {
         if let Some(opened) = self.store().as_mut() {
             opened.lock();
         }
+        guard(&self.last).take();
+        self.clipboard.wipe();
         let settings = self.settings();
         if settings.while_locked == WhileLocked::CloseAll {
             for id in &settings.enabled {
@@ -215,6 +233,7 @@ impl App {
         self.update(|settings| settings.store = Some(path.to_owned()))?;
         *guard(&self.problem) = None;
         guard(&self.failures).clear();
+        guard(&self.last).take();
         Ok(())
     }
 
@@ -272,6 +291,11 @@ impl App {
     pub fn disable(&self, id: &str) -> Result<(), Failure> {
         self.connections.disable(id);
         guard(&self.failures).remove(id);
+        let mut last = guard(&self.last);
+        if last.as_ref().is_some_and(|(host, _)| host == id) {
+            *last = None;
+        }
+        drop(last);
         self.update(|settings| settings.enabled.retain(|enabled| enabled != id))?;
         Ok(())
     }
@@ -344,19 +368,134 @@ impl App {
     }
 
     pub fn settings_form(&self) -> SettingsForm {
-        SettingsForm::from(&self.settings())
+        SettingsForm::new(&self.settings(), guard(&self.shortcut_note).clone())
     }
 
     /// Saves the window's settings. A new control path applies to the next sign-in; the idle
-    /// timeout applies at the next poll.
+    /// timeout applies at the next poll, the clipboard time to the next copy, and new shortcuts
+    /// at once.
     pub fn save_settings(&self, form: SettingsForm) -> Result<(), Failure> {
         let control = ControlPath::new(form.control_path).map_err(ConnectError::from)?;
+        if !Settings::CLIPBOARD_RANGE.contains(&form.clipboard_seconds) {
+            return Err(Failure::message(
+                "Quick secrets stay on the clipboard for 5 to 600 seconds.",
+            ));
+        }
+        let shortcuts = Shortcuts {
+            pick: form.shortcuts.pick.trim().to_owned(),
+            repeat: form.shortcuts.repeat.trim().to_owned(),
+        };
+        if shortcuts.pick.is_empty() || shortcuts.repeat.is_empty() {
+            return Err(Failure::message("Both quick secret shortcuts need keys."));
+        }
+        if shortcuts.pick.eq_ignore_ascii_case(&shortcuts.repeat) {
+            return Err(Failure::message(
+                "The pick and repeat shortcuts need different keys.",
+            ));
+        }
+        let changed = self.settings().shortcuts != shortcuts;
         self.update(|settings| {
             settings.control_path = control;
             settings.while_locked = form.while_locked;
             settings.idle_lock_minutes = form.idle_lock_minutes;
+            settings.shortcuts = shortcuts;
+            settings.clipboard_seconds = form.clipboard_seconds;
         })?;
+        if changed {
+            self.rebind();
+        }
         Ok(())
+    }
+
+    /// Takes the shortcut setup of the shell and sets up the saved shortcuts with it.
+    pub fn keys(&self, bind: Bind) {
+        if self.bind.set(bind).is_ok() {
+            self.rebind();
+        }
+    }
+
+    fn rebind(&self) {
+        if let Some(bind) = self.bind.get() {
+            let problem = bind(&self.settings().shortcuts).err();
+            if let Some(problem) = &problem {
+                tracing::info!(problem = %problem, "native.shortcuts.unavailable");
+            }
+            *guard(&self.shortcut_note) = problem;
+        }
+    }
+
+    /// The picker's list: the quick secret names of every connected host, in store order.
+    pub fn picker(&self) -> PickerView {
+        let hosts = {
+            let store = self.store();
+            let Some(body) = store.as_ref().and_then(|opened| opened.body().ok()) else {
+                return PickerView {
+                    locked: true,
+                    hosts: Vec::new(),
+                };
+            };
+            body.hosts()
+        };
+        let hosts = hosts
+            .into_iter()
+            .filter(|host| self.connections.state(&host.id) == Some(State::Connected))
+            .map(|host| PickerHost {
+                id: host.id,
+                name: host.name,
+                secrets: host
+                    .secrets
+                    .into_iter()
+                    .map(|(id, name)| SecretView { id, name })
+                    .collect(),
+            })
+            .collect();
+        PickerView {
+            locked: false,
+            hosts,
+        }
+    }
+
+    /// Copies quick secret `secret` of the connected host `host` and remembers it for repeat.
+    pub fn copy(&self, host: &str, secret: &str) -> Result<(), Failure> {
+        if self.connections.state(host) != Some(State::Connected) {
+            return Err(Failure::message("That host is not connected."));
+        }
+        let value = {
+            let store = self.store();
+            let body = store.as_ref().ok_or(StoreError::Locked)?.body()?;
+            let stored = body
+                .host(host)?
+                .secrets
+                .iter()
+                .find(|stored| stored.id == secret)
+                .ok_or(StoreError::NotFound)?;
+            Zeroizing::new(stored.value.clone())
+        };
+        self.clipboard
+            .copy(&value, self.settings().clipboard())
+            .map_err(|error| {
+                Failure::message(format!("The clipboard could not be used: {error}"))
+            })?;
+        *guard(&self.last) = Some((host.to_owned(), secret.to_owned()));
+        Ok(())
+    }
+
+    /// The repeat shortcut: copies the last picked secret again while its host is connected.
+    pub fn repeat(&self) -> Repeat {
+        let unlocked = self
+            .store()
+            .as_ref()
+            .is_some_and(|opened| !opened.is_locked());
+        if !unlocked {
+            return Repeat::Locked;
+        }
+        let Some((host, secret)) = guard(&self.last).clone() else {
+            return Repeat::Nothing;
+        };
+        match self.copy(&host, &secret) {
+            Ok(()) => Repeat::Copied,
+            Err(_) => Repeat::Nothing,
+        }
     }
 
     /// The idle timeout now, for the lock triggers.
@@ -364,9 +503,11 @@ impl App {
         self.settings().idle_lock()
     }
 
-    /// Closes every connection and removes every socket, as quitting does.
+    /// Closes every connection, removes every socket and clears a quick secret still on the
+    /// clipboard, as quitting does.
     pub fn close(&self) {
         self.connections.close();
+        self.clipboard.wipe();
     }
 
     /// The enabled hosts that are not running, to turn back on after an unlock with

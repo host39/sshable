@@ -66,10 +66,23 @@ export type KeyForm =
 
 export type WhileLocked = "keepOpen" | "closeAll";
 
+export type Shortcuts = { pick: string; repeat: string };
+
 export type SettingsForm = {
   controlPath: string;
   whileLocked: WhileLocked;
   idleLockMinutes: number;
+  shortcuts: Shortcuts;
+  clipboardSeconds: number;
+};
+
+/** The settings as read: also why the shortcuts are not set up, or what to do instead. */
+export type SettingsView = SettingsForm & { shortcutNote: string | null };
+
+/** The quick secret picker: names of the connected hosts' secrets, never a value. */
+export type PickerView = {
+  locked: boolean;
+  hosts: { id: string; name: string; secrets: { id: string; name: string }[] }[];
 };
 
 /** A failed command: `kind` is `rollback` when Open Anyway may help. */
@@ -123,6 +136,10 @@ export const api = {
   importKey: (name: string, passphrase: string | null) =>
     invoke<KeyView | null>("import_key", { name, passphrase }),
   removeKey: (id: string) => invoke<void>("remove_key", { id }),
-  settings: () => invoke<SettingsForm>("settings"),
+  settings: () => invoke<SettingsView>("settings"),
   saveSettings: (form: SettingsForm) => invoke<void>("save_settings", { form }),
+  picker: () => invoke<PickerView>("picker"),
+  copySecret: (hostId: string, secretId: string) =>
+    invoke<void>("copy_secret", { hostId, secretId }),
+  hidePicker: () => invoke<void>("hide_picker"),
 };
