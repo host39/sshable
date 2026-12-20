@@ -47,11 +47,12 @@ fn bundles_linux_packages_only() {
 }
 
 #[test]
-fn the_deb_needs_an_openssh_client_with_known_hosts_command() {
+fn the_deb_needs_an_openssh_client_and_the_tray_library() {
     let config = config();
-    // `KnownHostsCommand` arrived in OpenSSH 8.5 (ADR-001).
+    // `KnownHostsCommand` arrived in OpenSSH 8.5 (ADR-001). The tray loads the AppIndicator
+    // library at run time and aborts without it (#19).
     assert_eq!(
         config["bundle"]["linux"]["deb"]["depends"],
-        serde_json::json!(["openssh-client (>= 1:8.5)"])
+        serde_json::json!(["openssh-client (>= 1:8.5)", "libayatana-appindicator3-1"])
     );
 }
