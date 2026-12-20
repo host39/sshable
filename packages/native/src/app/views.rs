@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 use crate::connect::{ConnectError, State};
 use crate::control::ControlError;
 use crate::scan::HostKey;
-use crate::settings::{Settings, WhileLocked};
+use crate::settings::{Settings, Shortcuts, WhileLocked};
 use crate::store::{
     Change, Host, HostInput, KeyInput, KeySummary, KeyType, SecretInput, StoreError, fingerprint,
 };
@@ -343,16 +343,51 @@ pub struct SettingsForm {
     pub control_path: String,
     pub while_locked: WhileLocked,
     pub idle_lock_minutes: u32,
+    pub shortcuts: Shortcuts,
+    pub clipboard_seconds: u32,
+    /// Why the shortcuts could not be set up, or what the person has to do instead. Only sent
+    /// out.
+    #[serde(default, skip_deserializing)]
+    pub shortcut_note: Option<String>,
 }
 
-impl From<&Settings> for SettingsForm {
-    fn from(settings: &Settings) -> Self {
+impl SettingsForm {
+    pub(crate) fn new(settings: &Settings, shortcut_note: Option<String>) -> Self {
         Self {
             control_path: settings.control_path.pattern().to_owned(),
             while_locked: settings.while_locked,
             idle_lock_minutes: settings.idle_lock_minutes,
+            shortcuts: settings.shortcuts.clone(),
+            clipboard_seconds: settings.clipboard_seconds,
+            shortcut_note,
         }
     }
+}
+
+/// The quick secret picker (#26): the names of the connected hosts' secrets, never a value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickerView {
+    /// While locked the picker lists nothing; the shortcut opens the window to unlock instead.
+    pub locked: bool,
+    pub hosts: Vec<PickerHost>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PickerHost {
+    pub id: String,
+    pub name: String,
+    pub secrets: Vec<SecretView>,
+}
+
+/// What the repeat shortcut did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    Copied,
+    /// The store is locked or missing: the window opens to unlock it.
+    Locked,
+    /// Nothing picked since the last lock, or its host is no longer connected.
+    Nothing,
 }
 
 /// The tray's view of the hosts.

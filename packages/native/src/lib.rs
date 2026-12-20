@@ -4,6 +4,7 @@
 //! the window's commands. Platform code stays in `apps/dap`; this package never depends on an app.
 
 mod app;
+mod clipboard;
 mod connect;
 mod control;
 mod harden;
@@ -13,14 +14,16 @@ mod store;
 mod triggers;
 
 pub use crate::app::{
-    App, Failure, Glance, HostForm, HostView, KeyForm, KeyView, Paths, Row, ScanView, SecretChange,
-    SecretForm, SecretView, SettingsForm, Status, StoreState, TrayHost, TrayView, handler,
+    App, Bind, Failure, Glance, HostForm, HostView, KeyForm, KeyView, PICKER, Paths, PickerHost,
+    PickerView, Repeat, Row, ScanView, SecretChange, SecretForm, SecretView, SettingsForm, Status,
+    StoreState, TrayHost, TrayView, handler, pick, repeat,
 };
+pub use crate::clipboard::{Board, Clipboard, SystemBoard};
 pub use crate::connect::{ConnectError, Connections, Login, State, helper};
 pub use crate::control::{ControlError, ControlPath, Target, too_long};
 pub use crate::harden::harden;
 pub use crate::scan::{HostKey, scan};
-pub use crate::settings::{Settings, WhileLocked};
+pub use crate::settings::{Settings, Shortcuts, WhileLocked};
 pub use crate::store::{
     Body, Change, Cost, Host, HostInput, HostSummary, Key, KeyInput, KeyKind, KeySummary, KeyType,
     QuickSecret, SecretInput, Seen, Store, StoreError, Totp, TotpAlgorithm, fingerprint,

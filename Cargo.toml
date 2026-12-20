@@ -12,6 +12,9 @@ license = "MIT"
 [workspace.dependencies]
 sshable-native = { path = "packages/native" }
 
+# The clipboard of quick secrets (#26, ADR-001): text only, regular clipboard, marked for
+# clipboard managers to skip; Wayland data control where the compositor offers it, X11 otherwise.
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 # RSAuth's offline vault (ADR-002): no HTTP, database or async runtime without default features.
 data-encoding = "2.11"
 # TOTP codes (RFC 6238) for keyboard-interactive prompts (ADR-001).
@@ -35,6 +38,8 @@ tauri-build = { version = "2.8.0", features = [] }
 tauri-plugin-autostart = "2.7.0"
 # File pickers for Open Store, Export Store and key files, shown from Rust so the web view never names a path.
 tauri-plugin-dialog = "2.9.0"
+# The quick secret shortcuts on X11 (#26); Wayland uses the desktop portal (`apps/dap`).
+tauri-plugin-global-shortcut = "2.4.1"
 tauri-plugin-single-instance = "2.5.5"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

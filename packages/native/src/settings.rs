@@ -27,6 +27,30 @@ pub struct Settings {
     /// The store file Open Store picked (#20), absolute; unset means [`Store::path`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub store: Option<PathBuf>,
+    /// The global shortcuts of quick secrets (#26).
+    pub shortcuts: Shortcuts,
+    /// Seconds before a copied quick secret leaves the clipboard (#26).
+    pub clipboard_seconds: u32,
+}
+
+/// The global shortcuts of quick secrets (#26), as `Ctrl+Alt+K`. Ctrl+Alt+L is left alone: KDE,
+/// Xfce and Cinnamon lock the screen with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct Shortcuts {
+    /// Opens the picker of the connected hosts' quick secrets.
+    pub pick: String,
+    /// Copies the last picked secret again.
+    pub repeat: String,
+}
+
+impl Default for Shortcuts {
+    fn default() -> Self {
+        Self {
+            pick: "Ctrl+Alt+K".to_owned(),
+            repeat: "Ctrl+Alt+J".to_owned(),
+        }
+    }
 }
 
 /// What enabled connections do while the store is locked (#14). The owner chose to keep them:
@@ -50,11 +74,18 @@ impl Default for Settings {
             enabled: Vec::new(),
             idle_lock_minutes: 15,
             store: None,
+            shortcuts: Shortcuts::default(),
+            clipboard_seconds: Self::CLIPBOARD_SECONDS,
         }
     }
 }
 
 impl Settings {
+    /// How long a copied quick secret stays on the clipboard by default.
+    pub const CLIPBOARD_SECONDS: u32 = 30;
+    /// The shortest and longest clipboard times the window accepts.
+    pub const CLIPBOARD_RANGE: std::ops::RangeInclusive<u32> = 5..=600;
+
     /// `$XDG_CONFIG_HOME/sshable/settings.json`, or `~/.config/sshable/settings.json`.
     pub fn path() -> Option<PathBuf> {
         let base = std::env::var_os("XDG_CONFIG_HOME")
@@ -83,6 +114,11 @@ impl Settings {
     pub fn idle_lock(&self) -> Option<Duration> {
         (self.idle_lock_minutes > 0)
             .then(|| Duration::from_secs(u64::from(self.idle_lock_minutes) * 60))
+    }
+
+    /// How long a copied quick secret stays on the clipboard.
+    pub fn clipboard(&self) -> Duration {
+        Duration::from_secs(u64::from(self.clipboard_seconds))
     }
 
     /// The store file to open: the one Open Store picked, or the default.
@@ -121,6 +157,9 @@ mod tests {
         assert_eq!(settings.control_path.pattern(), ControlPath::DEFAULT);
         assert_eq!(settings.while_locked, WhileLocked::KeepOpen);
         assert_eq!(settings.idle_lock(), Some(Duration::from_secs(15 * 60)));
+        assert_eq!(settings.clipboard(), Duration::from_secs(30));
+        assert_eq!(settings.shortcuts.pick, "Ctrl+Alt+K");
+        assert_eq!(settings.shortcuts.repeat, "Ctrl+Alt+J");
     }
 
     #[test]
@@ -133,11 +172,16 @@ mod tests {
             enabled: vec!["host-one".to_owned()],
             idle_lock_minutes: 0,
             store: Some(PathBuf::from("/media/usb/store.sshable")),
+            shortcuts: Shortcuts {
+                pick: "Super+P".to_owned(),
+                repeat: "Super+R".to_owned(),
+            },
+            clipboard_seconds: 45,
         };
         settings.save(&path).expect("saved");
         assert_eq!(
             fs::read_to_string(&path).expect("written"),
-            "{\n  \"controlPath\": \"/run/user/1000/ssh/%C\",\n  \"whileLocked\": \"closeAll\",\n  \"enabled\": [\n    \"host-one\"\n  ],\n  \"idleLockMinutes\": 0,\n  \"store\": \"/media/usb/store.sshable\"\n}"
+            "{\n  \"controlPath\": \"/run/user/1000/ssh/%C\",\n  \"whileLocked\": \"closeAll\",\n  \"enabled\": [\n    \"host-one\"\n  ],\n  \"idleLockMinutes\": 0,\n  \"store\": \"/media/usb/store.sshable\",\n  \"shortcuts\": {\n    \"pick\": \"Super+P\",\n    \"repeat\": \"Super+R\"\n  },\n  \"clipboardSeconds\": 45\n}"
         );
         assert_eq!(settings.idle_lock(), None);
         assert_eq!(

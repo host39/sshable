@@ -2,11 +2,13 @@
 //! icon, with the shared setup and commands from `packages/native`. The same binary is the
 //! askpass and known hosts helper of its connections (ADR-001).
 
+mod shortcuts;
 mod tray;
 
-use sshable_native::{App, Cost};
-use tauri::{Manager, RunEvent, WindowEvent};
+use sshable_native::{App, Cost, PICKER, SystemBoard};
+use tauri::{Manager, RunEvent, Window, WindowEvent};
 
+use crate::shortcuts::Action;
 use crate::tray::Tray;
 
 /// Given to the app when Start at Login launches it: start without showing the window.
@@ -23,10 +25,16 @@ fn main() {
         tracing::warn!(error = %error, "native.process.harden-failed");
     }
     let app = tauri::Builder::default()
-        // A second launch shows the running window instead of starting the app twice.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            sshable_native::show(app);
-        }))
+        // A second launch shows the running window instead of starting the app twice, or hands
+        // over its `pick` or `repeat` command (#26).
+        .plugin(tauri_plugin_single_instance::init(
+            |app, args, _cwd| match args.get(1).and_then(|argument| Action::parse(argument)) {
+                Some(action) => shortcuts::act(app, action),
+                None => sshable_native::show(app),
+            },
+        ))
+        // Quick secret shortcuts on X11 (#26); `shortcuts.rs` registers them.
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         // Start at Login (#21): an XDG autostart entry, off until the person turns it on.
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -37,7 +45,12 @@ fn main() {
         .invoke_handler(sshable_native::handler())
         .setup(|app| {
             let paths = App::paths().ok_or("HOME or XDG_RUNTIME_DIR is not set")?;
-            app.manage(App::new(paths, Cost::calibrated())?);
+            app.manage(App::new(
+                paths,
+                Cost::calibrated(),
+                Box::new(SystemBoard::default()),
+            )?);
+            app.state::<App>().keys(shortcuts::bind(app.handle()));
             let handle = app.handle().clone();
             let reading = handle.clone();
             sshable_native::watch_locks(
@@ -54,21 +67,25 @@ fn main() {
                 // Without a tray (no StatusNotifier host), closing the window quits.
                 Err(error) => tracing::warn!(error = %error, "dap.tray.failed"),
             }
-            if !std::env::args().any(|arg| arg == HIDDEN) {
-                sshable_native::show(app.handle());
+            let command = std::env::args().nth(1);
+            match command.as_deref().and_then(Action::parse) {
+                Some(action) => shortcuts::act(app.handle(), action),
+                None if command.as_deref() != Some(HIDDEN) => sshable_native::show(app.handle()),
+                None => {}
             }
             Ok(())
         })
-        // With a tray, closing the window hides it; Quit is in the tray menu.
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event
-                && window.try_state::<Tray>().is_some()
+        // With a tray, closing the window hides it; Quit is in the tray menu. The picker hides
+        // when it is closed or loses the focus.
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. }
+                if window.label() == PICKER || window.try_state::<Tray>().is_some() =>
             {
                 api.prevent_close();
-                if let Err(error) = window.hide() {
-                    tracing::warn!(error = %error, "dap.window.hide-failed");
-                }
+                hide(window);
             }
+            WindowEvent::Focused(false) if window.label() == PICKER => hide(window),
+            _ => {}
         })
         .build(tauri::generate_context!());
     let app = match app {
@@ -86,4 +103,10 @@ fn main() {
             state.close();
         }
     });
+}
+
+fn hide(window: &Window) {
+    if let Err(error) = window.hide() {
+        tracing::warn!(error = %error, "dap.window.hide-failed");
+    }
 }
