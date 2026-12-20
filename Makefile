@@ -1,4 +1,4 @@
-.PHONY: help install update dev dev-web test lint format type-check boundaries check ci build clean dev-desktop web-dist
+.PHONY: help install update dev dev-web test lint format type-check boundaries audit check ci build clean dev-desktop web-dist
 
 .DEFAULT_GOAL := help
 
@@ -13,6 +13,7 @@ help:
 	@echo "  format       Auto-fix formatting and lint"
 	@echo "  type-check   cargo check + tsc across the workspace"
 	@echo "  boundaries   Enforce crate dependency rules"
+	@echo "  audit        Dependency advisories, licenses and sources (needs cargo-deny and the network)"
 	@echo "  check        format + lint + type-check + test + boundaries"
 	@echo "  ci           check without writes"
 	@echo "  build        The Linux .deb and AppImage into target/release/bundle/"
@@ -62,6 +63,11 @@ type-check: web-dist
 
 boundaries:
 	pnpm boundaries
+
+audit:
+	@command -v cargo-deny >/dev/null || (echo "Install cargo-deny first: cargo install --locked cargo-deny" && false)
+	cargo deny --all-features check
+	pnpm audit --prod
 
 check: format lint type-check test boundaries
 

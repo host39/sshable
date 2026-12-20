@@ -227,6 +227,20 @@ impl Target {
     }
 }
 
+impl ControlError {
+    /// A short stable name for logs: the text can hold socket paths with host names and `ssh`'s
+    /// own messages, which stay out of logs.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Pattern(_) => "pattern",
+            Self::Ssh(_) => "ssh",
+            Self::Unsafe(_) => "unsafe",
+            Self::Occupied(_) => "occupied",
+            Self::Io(_) => "io",
+        }
+    }
+}
+
 impl fmt::Display for ControlError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
