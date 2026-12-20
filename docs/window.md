@@ -32,7 +32,7 @@ A switch turns a host on through [connections](connections.md) and remembers it 
 | Icon | The app icon with a dot: none when no enabled host is connected, green when one is connected, red when an enabled host failed, reconnects or waits for the unlock. The tooltip says the same |
 | Menu | Show SSHable, one check item per host (`NAS (Connected)`) to turn it on and off, Lock (Unlock while locked, which opens the window), Quit |
 
-While locked the menu lists no hosts. The tray reads the states once a second and rebuilds the menu only when something changed. Closing the window hides it while there is a tray, and enabled hosts stay connected; Quit closes every connection. On a desktop without a tray (GNOME without the AppIndicator extension) closing the window quits.
+While locked the menu lists no hosts. The tray reads the states once a second and rebuilds the menu only when something changed. Closing the window hides it, and enabled hosts stay connected; Quit closes every connection. On a desktop that shows no tray icons (GNOME without the AppIndicator extension), starting SSHable again shows the window. Only when the tray cannot be made at all does closing the window quit.
 
 ## What Reaches the Web View
 
