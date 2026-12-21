@@ -2,6 +2,7 @@ import { api, failureText, isRollback } from "@web/api";
 import Button from "@web/components/Button/Button";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { KeyRequest } from "@web/components/Store/KeyRequest";
+import { Recover } from "@web/components/Store/Recover";
 import { useStatus } from "@web/status/StatusProvider";
 import { type FC, type FormEvent, useState } from "react";
 
@@ -93,6 +94,7 @@ export const UnlockStore: FC = () => {
           />
         </div>
       )}
+      {status?.recoveryKey && <Recover anyway={rollback} onRollback={() => setRollback(true)} />}
     </section>
   );
 };

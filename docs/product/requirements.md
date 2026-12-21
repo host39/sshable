@@ -19,8 +19,8 @@ The window is a short list of hosts, not a full-screen app. Each row shows the h
 
 ## Unlock
 
-- The store is locked until the person unlocks it with the store password or a hardware passkey they touch. There is no other way in.
-- There is no recovery backdoor. Losing the password and every registered hardware key means the store cannot be opened, and the app says so when the store is created.
+- The store is locked until the person unlocks it with the store password, a hardware passkey they touch, or the optional recovery key they wrote down. There is no other way in.
+- There is no recovery backdoor. Losing the password, every registered hardware key and the recovery key, if one was made, means the store cannot be opened, and the app says so when the store is created.
 
 ## Connections
 
@@ -56,6 +56,6 @@ Headquarter never stores SSH keys and has no SSH or shell access ([Headquarter A
 ## Decisions
 
 - Enabled connections stay up while the store is locked, since the person may be using them; nothing new connects until the unlock (owner, #14). Closing them on lock is a setting.
-- No recovery key: the store unlocks only with the password or a hardware key, and several hardware keys can be registered so a lost one is covered by another (owner, #14).
+- The recovery key is optional and off by default. Several hardware keys can be registered so a lost one is covered by another.
 - Closing the window hides it to the tray and connections stay up; Quit in the tray closes them (#19).
 - Quick secrets (#26, defaults taken while the owner was away): the picker lists the secrets of every connected host, the shortcuts offer nothing from hosts that are not connected, the clipboard clears after 30 seconds (configurable), no typing into the focused window, and where Wayland gives apps no global shortcuts the person binds `sshable pick` and `sshable repeat` in the desktop ([quick secrets](../quick-secrets.md)).

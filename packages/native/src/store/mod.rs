@@ -33,9 +33,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use rsauth::vault::{
-    Changes, Header, KdfParams, Keys, OsRandom, Random, Secret, Slot, SlotKind, encoding, new_id,
-    unlock,
+    Changes, Header, KdfParams, Keys, OsRandom, Random, RecoveryKey, Secret, Slot, SlotKind,
+    encoding, new_id, unlock,
 };
+use zeroize::Zeroizing;
 
 use crate::store::file::{FORMAT, Lock, StoreFile, sibling, write_atomic};
 use crate::store::pin::Pins;
@@ -47,6 +48,8 @@ const ITEM_ID_BYTES: usize = 12;
 const BODY_LABEL: &str = "sshable/store/body/v1";
 /// The generic label of the password slot: labels sit in the plaintext header.
 const PASSWORD_LABEL: &str = "password";
+/// The generic label of the recovery key slot.
+const RECOVERY_LABEL: &str = "recovery";
 /// The generic labels of hardware key slots are this and a number.
 const SECURITY_KEY_LABEL: &str = "key-";
 /// The most hardware keys one store takes (ADR-002).
@@ -286,7 +289,11 @@ impl Store {
         {
             return Err(StoreError::NotFound);
         }
-        if slots.len() == 1 {
+        // A recovery key alone is no way to use the store every day.
+        let ways = slots
+            .iter()
+            .filter(|slot| slot.kind != SlotKind::RecoveryKey);
+        if ways.count() == 1 {
             return Err(StoreError::LastWay);
         }
         body.security_keys.retain(|key| key.id != id);
@@ -325,6 +332,82 @@ impl Store {
         let slot = password_slot(&open.keys, &self.cost, &id, new, params)?;
         self.commit(|changes| changes.insert(slot), None, true)?;
         tracing::info!(epoch = self.file.vault.epoch, "native.store.password-set");
+        Ok(())
+    }
+
+    /// Whether a recovery key opens the store.
+    pub fn has_recovery_key(&self) -> bool {
+        self.recovery().is_some()
+    }
+
+    fn recovery(&self) -> Option<&Slot> {
+        let mut slots = self.file.vault.slots.iter();
+        slots.find(|slot| slot.kind == SlotKind::RecoveryKey)
+    }
+
+    /// Makes a recovery key, in place of the one before, and returns it to write down. It is not
+    /// kept anywhere.
+    pub fn new_recovery_key(&mut self) -> Result<Zeroizing<String>, StoreError> {
+        let open = self.open.as_ref().ok_or(StoreError::Locked)?;
+        let key = RecoveryKey::generate(&mut OsRandom);
+        let old = self.recovery().map(|slot| slot.id.clone());
+        let id = old.clone().unwrap_or_else(|| new_id(&mut OsRandom));
+        let slot = open
+            .keys
+            .recovery(&mut OsRandom, &id, RECOVERY_LABEL, &key)?;
+        open.keys.confirm(&slot, &Secret::RecoveryKey(&key))?;
+        self.commit(
+            |changes| match old {
+                Some(_) => changes.replace(slot),
+                None => changes.insert(slot),
+            },
+            None,
+            true,
+        )?;
+        tracing::info!(epoch = self.file.vault.epoch, "native.store.recovery-made");
+        Ok(Zeroizing::new(key.format()))
+    }
+
+    /// Removes the recovery key. It never counts as the last way in, so it can always go.
+    pub fn remove_recovery_key(&mut self) -> Result<(), StoreError> {
+        let id = self.recovery().ok_or(StoreError::NotFound)?.id.clone();
+        self.commit(|changes| changes.remove(id), None, true)?;
+        tracing::info!(
+            epoch = self.file.vault.epoch,
+            "native.store.recovery-removed"
+        );
+        Ok(())
+    }
+
+    /// Opens the store with its recovery key and gives it the password `new`, in place of the
+    /// forgotten one.
+    pub fn recover(&mut self, key: &str, new: &str) -> Result<(), StoreError> {
+        let key = RecoveryKey::parse(key)?;
+        let slot = self.recovery().ok_or(StoreError::NotFound)?;
+        let seen = self.seen.get(&self.file.store)?;
+        let keys = unlock(&self.file.vault, &slot.id, &Secret::RecoveryKey(&key), seen).map_err(
+            |error| match StoreError::from(error) {
+                StoreError::WrongPassword => {
+                    StoreError::Invalid("This recovery key does not open the store.")
+                }
+                error => error,
+            },
+        )?;
+        let old = self.password().ok().map(|slot| slot.id.clone());
+        let id = old.clone().unwrap_or_else(|| new_id(&mut OsRandom));
+        // A password that is too short is refused before the store opens.
+        let params = self.cost.params(&mut OsRandom);
+        let slot = password_slot(&keys, &self.cost, &id, new, params)?;
+        self.unlock_with(keys)?;
+        self.commit(
+            |changes| match old {
+                Some(_) => changes.replace(slot),
+                None => changes.insert(slot),
+            },
+            None,
+            true,
+        )?;
+        tracing::info!(epoch = self.file.vault.epoch, "native.store.recovered");
         Ok(())
     }
 

@@ -492,3 +492,52 @@ fn stores_an_ssh_key_found_on_a_security_key() {
         "locking forgets what was found"
     );
 }
+
+#[test]
+fn the_recovery_key_opens_the_store_and_sets_a_new_password() {
+    const NEW: &str = "a brand new password";
+    let scratch = Scratch::new("recovery");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    app.add_host(form("router")).expect("host");
+    assert!(!app.status().recovery_key, "none unless asked for");
+    let first = app.new_recovery_key().expect("made");
+    let second = app.new_recovery_key().expect("made again");
+    app.lock();
+    assert!(app.status().recovery_key);
+    assert!(app.recover(&first, NEW, false).is_err(), "replaced");
+    assert!(
+        app.recover("ABCDE", NEW, false).is_err(),
+        "a typing mistake"
+    );
+    assert!(app.recover(&second, "short", false).is_err());
+    assert_eq!(app.status().store, StoreState::Locked);
+    app.recover(&second.to_lowercase(), NEW, false)
+        .expect("recovered");
+    assert_eq!(app.status().hosts.len(), 1);
+    app.lock();
+    assert!(app.unlock(PASSWORD, false).is_err());
+    app.unlock(NEW, false).expect("the new password");
+    app.remove_recovery_key().expect("removed");
+    app.lock();
+    assert!(app.recover(&second, NEW, false).is_err());
+}
+
+#[test]
+fn a_recovery_key_is_not_a_way_in_for_every_day() {
+    let scratch = Scratch::new("recovery-last");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    app.new_recovery_key().expect("made");
+    let keys = [SoftwareKey::new(Some(PIN)), SoftwareKey::new(Some(PIN))];
+    for (key, name) in keys.iter().zip(["One", "Two"]) {
+        assert!(app.remove_password(PASSWORD).is_err());
+        scratch.2.unplug_all();
+        scratch.2.plug(key);
+        app.add_security_key(name, Some(PIN)).expect("added");
+    }
+    app.remove_password(PASSWORD).expect("two keys");
+    let ids: Vec<_> = app.status().security_keys;
+    app.remove_security_key(&ids[0].id).expect("one is left");
+    assert!(app.remove_security_key(&ids[1].id).is_err());
+}

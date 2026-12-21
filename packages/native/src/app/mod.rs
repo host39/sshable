@@ -402,6 +402,25 @@ impl App {
         Ok(self.unlocked()?.set_password(new)?)
     }
 
+    /// Makes a recovery key and returns it, the one time it is shown.
+    pub fn new_recovery_key(&self) -> Result<Zeroizing<String>, Failure> {
+        Ok(self.unlocked()?.new_recovery_key()?)
+    }
+
+    pub fn remove_recovery_key(&self) -> Result<(), Failure> {
+        Ok(self.unlocked()?.remove_recovery_key()?)
+    }
+
+    /// Unlocks with the recovery key and sets a new password, like [`App::unlock`].
+    pub fn recover(&self, key: &str, new: &str, anyway: bool) -> Result<(), Failure> {
+        let mut store = self.store();
+        let opened = store.as_mut().ok_or(StoreError::Locked)?;
+        if anyway {
+            opened.forget_seen()?;
+        }
+        Ok(opened.recover(key, new)?)
+    }
+
     pub fn add_host(&self, form: HostForm) -> Result<String, Failure> {
         let input = form.input();
         Ok(self.unlocked()?.add_host(&input)?)

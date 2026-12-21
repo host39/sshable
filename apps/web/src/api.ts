@@ -53,6 +53,7 @@ export type Status = {
   keys: KeyView[];
   /** Whether the store opens with a password. */
   password: boolean;
+  recoveryKey: boolean;
   /** The security keys that open the store; their names are missing while it is locked. */
   securityKeys: { id: string; name: string | null }[];
   ask: Ask | null;
@@ -142,6 +143,10 @@ export const api = {
     invoke<void>("add_security_key", { name, pin }),
   removeSecurityKey: (id: string) => invoke<void>("remove_security_key", { id }),
   cancelRequest: () => invoke<void>("cancel_request"),
+  newRecoveryKey: () => invoke<string>("new_recovery_key"),
+  removeRecoveryKey: () => invoke<void>("remove_recovery_key"),
+  recover: (key: string, next: string, anyway: boolean) =>
+    invoke<void>("recover", { key, new: next, anyway }),
   answerAsk: (pin: string) => invoke<void>("answer_ask", { pin }),
   refuseAsk: () => invoke<void>("refuse_ask"),
   findKeys: (pin: string | null) => invoke<FoundKey[]>("find_keys", { pin }),

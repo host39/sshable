@@ -87,6 +87,9 @@ impl From<VaultError> for StoreError {
             VaultError::WeakPassphrase(minimum) => Self::WeakPassword(minimum),
             VaultError::Rollback => Self::Rollback,
             VaultError::NoPrf => Self::NoPrf,
+            VaultError::RecoveryTypo => {
+                Self::Invalid("That is not a whole recovery key. Check it for a typing mistake.")
+            }
             VaultError::UnknownVaultScheme(_)
             | VaultError::UnknownScheme(_)
             | VaultError::UnknownAlgorithm(_) => Self::Format,
