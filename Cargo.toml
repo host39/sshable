@@ -52,7 +52,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # Sleep, screen lock and idle signals from logind and the desktop (#32); the same version the
 # single-instance plugin already builds.
-zbus = "5"
+zbus = "6"
 zeroize = { version = "1", features = ["derive"] }
 
 [workspace.lints.rust]
