@@ -1,6 +1,6 @@
 # Requirement Coverage
 
-Maps each requirement in [requirements.md](./requirements.md) to the issue that delivers it or a decision. Every row is implemented except macOS (#23) and signing in to hosts with FIDO2 keys (#35). Update this table when an issue closes or a requirement changes.
+Maps each requirement in [requirements.md](./requirements.md) to the issue that delivers it or a decision. Every row is implemented except macOS (#23). FIDO2 keys are tested in software only until someone tries a physical one (#35). Update this table when an issue closes or a requirement changes.
 
 | Requirement | Covered by |
 | --- | --- |

@@ -11,12 +11,14 @@ mod hid;
 mod pin;
 #[cfg(any(test, feature = "testing"))]
 mod software;
+mod ssh;
 mod vault;
 
 pub use crate::fido::error::FidoError;
 pub use crate::fido::hid::Hid;
 #[cfg(any(test, feature = "testing"))]
 pub use crate::fido::software::{SoftwareKey, SoftwareKeys};
+pub(crate) use crate::fido::ssh::Resident;
 pub(crate) use crate::fido::vault::{RP_ID, StoreKey, setup};
 
 use std::io;
@@ -27,7 +29,7 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 use crate::fido::channel::Channel;
-use crate::fido::client::{Client, Party};
+use crate::fido::client::{Client, Listed, Party, Request, Signed};
 
 /// The size of a FIDO HID report without its report number.
 pub const REPORT: usize = 64;
@@ -104,6 +106,44 @@ impl SecurityKeys {
             }
         }
         Err(FidoError::Unknown)
+    }
+
+    /// Signs on the connected key that holds the request's credential.
+    fn assert(&self, request: &Request<'_>, cancel: &AtomicBool) -> Result<Signed, FidoError> {
+        let _turn = self.turn(cancel)?;
+        let mut clients = self.clients(cancel)?;
+        for client in &mut clients {
+            if let Some(signed) = client.sign(request, false)? {
+                return Ok(signed);
+            }
+        }
+        if request.verify {
+            // A key may hide the credential until the person is verified. Which key that is cannot
+            // be told, and the PIN must not count as a wrong try on another one.
+            let [client] = clients.as_mut_slice() else {
+                return Err(FidoError::Several);
+            };
+            if let Some(signed) = client.sign(request, true)? {
+                return Ok(signed);
+            }
+        }
+        Err(FidoError::Unknown)
+    }
+
+    /// The resident credentials on the one connected key whose relying party starts with `prefix`.
+    fn list(
+        &self,
+        prefix: &str,
+        pin: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<Listed>, FidoError> {
+        let _turn = self.turn(cancel)?;
+        let mut clients = self.clients(cancel)?;
+        let mut client = clients.pop().ok_or(FidoError::Missing)?;
+        if !clients.is_empty() {
+            return Err(FidoError::Several);
+        }
+        client.list(prefix, pin)
     }
 
     /// Opens every connected CTAP2 key. Keys that ask for the PIN before saying what they hold

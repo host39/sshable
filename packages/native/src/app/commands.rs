@@ -8,7 +8,8 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 use crate::app::{
-    App, Failure, HostForm, KeyForm, KeyView, PickerView, Repeat, ScanView, SettingsForm, Status,
+    App, Failure, FoundKey, HostForm, KeyForm, KeyView, PickerView, Repeat, ScanView, SettingsForm,
+    Status,
 };
 
 /// The label of the quick secret picker window (`tauri.conf.json`).
@@ -32,6 +33,10 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         change_password,
         remove_password,
         set_password,
+        answer_ask,
+        refuse_ask,
+        find_keys,
+        add_found_key,
         add_host,
         edit_host,
         remove_host,
@@ -168,6 +173,38 @@ async fn remove_security_key(handle: AppHandle, id: String) -> Result<(), Failur
 #[tauri::command]
 fn cancel_request(handle: AppHandle) {
     handle.state::<App>().cancel_request();
+}
+
+/// The PIN for the host sign-in that waits for it (#35).
+#[tauri::command]
+fn answer_ask(handle: AppHandle, pin: String) {
+    handle
+        .state::<App>()
+        .answer_ask(zeroize::Zeroizing::new(pin));
+}
+
+#[tauri::command]
+fn refuse_ask(handle: AppHandle) {
+    handle.state::<App>().refuse_ask();
+}
+
+/// The SSH keys on the connected security key.
+#[tauri::command]
+async fn find_keys(handle: AppHandle, pin: Option<String>) -> Result<Vec<FoundKey>, Failure> {
+    let pin = pin.map(zeroize::Zeroizing::new);
+    run(handle, move |app| {
+        app.find_keys(pin.as_ref().map(|pin| pin.as_str()))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn add_found_key(
+    handle: AppHandle,
+    name: String,
+    fingerprint: String,
+) -> Result<KeyView, Failure> {
+    run(handle, move |app| app.add_found_key(name, &fingerprint)).await
 }
 
 #[tauri::command]

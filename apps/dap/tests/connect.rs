@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sshable_native::{
-    App, Board, Body, ConnectError, Connections, ControlPath, Cost, Hid, Host, HostForm, Key,
-    KeyKind, Login, Paths, Repeat, SecretChange, SecretForm, Seen, Settings, State, Store, Target,
-    Totp, scan,
+    App, Board, Body, ConnectError, Connections, ControlPath, Cost, FidoError, Hid, Host, HostForm,
+    Key, KeyKind, Login, Paths, Repeat, SecretChange, SecretForm, SecurityKeys, Seen, Settings,
+    SoftwareKey, SoftwareKeys, State, Store, Target, Totp, scan,
 };
 use zeroize::Zeroizing;
 
@@ -41,11 +41,23 @@ impl Scratch {
 
     /// Like [`Scratch::connections`], with a store that is locked while `locked` is set.
     fn lockable(&self, hosts: &[&Host], keys: &[Key], locked: Arc<AtomicBool>) -> Connections {
+        self.touchable(hosts, keys, locked, SoftwareKeys::default())
+    }
+
+    /// Like [`Scratch::lockable`], with `plugged` as the connected security keys.
+    fn touchable(
+        &self,
+        hosts: &[&Host],
+        keys: &[Key],
+        locked: Arc<AtomicBool>,
+        plugged: SoftwareKeys,
+    ) -> Connections {
         let hosts: Vec<Host> = hosts.iter().map(|host| (*host).clone()).collect();
         let keys = keys.to_vec();
         Connections::new(
             &self.0.join("run"),
             PathBuf::from(env!("CARGO_BIN_EXE_sshable")),
+            Arc::new(SecurityKeys::new(Box::new(plugged))),
             move |id: &str| {
                 if locked.load(Ordering::Acquire) {
                     return Err(ConnectError::Locked);
@@ -188,7 +200,7 @@ fn assert_no_secret_in_processes(root: &Path) {
         }
         masters += 1;
         let cmdline = String::from_utf8_lossy(&cmdline);
-        for secret in [PASSWORD, TOTP_SECRET, KEY_PASSPHRASE, "PRIVATE KEY"] {
+        for secret in [PASSWORD, TOTP_SECRET, KEY_PASSPHRASE, PIN, "PRIVATE KEY"] {
             assert!(!environ.contains(secret) && !cmdline.contains(secret));
         }
     }
@@ -638,6 +650,7 @@ fn an_exported_store_connects_on_another_machine() {
     let connections = Connections::new(
         &second.0.join("run"),
         PathBuf::from(env!("CARGO_BIN_EXE_sshable")),
+        Arc::new(SecurityKeys::new(Box::new(Hid::default()))),
         move |id: &str| {
             let store = reading.lock().expect("store");
             let body = store.body().map_err(|_| ConnectError::Locked)?;
@@ -656,6 +669,155 @@ fn an_exported_store_connects_on_another_machine() {
         terminal(&control, &host.user).as_deref(),
         Some("sshable-pw")
     );
+}
+
+const PIN: &str = "test key PIN";
+
+/// Puts an SSH key `scripts/tests/sshd.sh` accepts on `device` and returns its handle file. The
+/// server takes the `verify` key only with its PIN.
+fn handle(device: &SoftwareKey, verify: bool) -> ssh_key::PrivateKey {
+    let handle = if verify {
+        device.ssh_key("ssh:verify", false, true, 6)
+    } else {
+        device.ssh_key("ssh:", true, false, 5)
+    };
+    handle.expect("key")
+}
+
+/// A connected security key with an SSH key, and the host that uses it.
+fn security_key(verify: bool) -> (SoftwareKey, SoftwareKeys, Host, Key) {
+    let device = SoftwareKey::new(Some(PIN));
+    let plugged = SoftwareKeys::default();
+    plugged.plug(&device);
+    let private = handle(&device, verify).to_openssh(ssh_key::LineEnding::LF);
+    let key = Key {
+        id: "sk".to_owned(),
+        name: "Security key".to_owned(),
+        kind: KeyKind::Openssh {
+            private: private.expect("handle file").to_string(),
+            passphrase: None,
+        },
+    };
+    let host = Host {
+        key: Some("sk".to_owned()),
+        ..host("sshable-sk")
+    };
+    (device, plugged, host, key)
+}
+
+/// Waits until `connections` asks for the PIN (`pin`) or a touch.
+fn asked(connections: &Connections, pin: bool) -> sshable_native::Ask {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(ask) = connections.ask()
+            && ask.pin.is_some() == pin
+        {
+            return ask;
+        }
+        assert!(Instant::now() < deadline, "nothing was asked");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A FIDO2 key signs in with a touch, asked once and not again for the terminal (#35).
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn security_key_host() {
+    let scratch = Scratch::new("sk");
+    let (device, plugged, host, key) = security_key(false);
+    let connections = scratch.touchable(&[&host], &[key], Arc::default(), plugged);
+    let control = scratch.control();
+    connections.enable(&host.id, &control).expect("signed in");
+    assert_eq!(
+        terminal(&control, &host.user).as_deref(),
+        Some("sshable-sk")
+    );
+    assert_eq!(device.touches(), 1);
+    assert_eq!(connections.ask(), None);
+    assert_no_secret_files(&scratch.0);
+    assert_no_secret_in_processes(&scratch.0);
+}
+
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn security_key_host_with_a_pin() {
+    let scratch = Scratch::new("sk-pin");
+    let (_, plugged, host, key) = security_key(true);
+    let connections = scratch.touchable(&[&host], &[key], Arc::default(), plugged);
+    let control = scratch.control();
+    std::thread::scope(|scope| {
+        let enabling = scope.spawn(|| connections.enable(&host.id, &control));
+        let first = asked(&connections, true);
+        assert_eq!(
+            (first.host, first.name),
+            (host.id.clone(), host.name.clone())
+        );
+        connections.answer(Zeroizing::new("1111".to_owned()));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while asked(&connections, true).pin == first.pin {
+            assert!(Instant::now() < deadline, "the wrong PIN is not told");
+        }
+        connections.answer(Zeroizing::new(PIN.to_owned()));
+        enabling.join().expect("no panic").expect("signed in");
+    });
+    assert_eq!(
+        terminal(&control, &host.user).as_deref(),
+        Some("sshable-sk")
+    );
+    assert_no_secret_files(&scratch.0);
+    assert_no_secret_in_processes(&scratch.0);
+}
+
+/// Cancel, turning the host off and a missing key end the sign-in at once, with the reason.
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn a_security_key_no_one_touches() {
+    let scratch = Scratch::new("sk-away");
+    let (device, plugged, host, key) = security_key(false);
+    device.attend(false);
+    let connections = scratch.touchable(&[&host], &[key], Arc::default(), plugged.clone());
+    let control = scratch.control();
+    let during = |act: &dyn Fn()| {
+        std::thread::scope(|scope| {
+            let enabling = scope.spawn(|| connections.enable(&host.id, &control));
+            asked(&connections, false);
+            act();
+            enabling
+                .join()
+                .expect("no panic")
+                .expect_err("not signed in")
+        })
+    };
+    assert!(matches!(
+        during(&|| connections.refuse()),
+        ConnectError::SecurityKey(FidoError::Cancelled)
+    ));
+    assert!(matches!(
+        during(&|| connections.disable(&host.id)),
+        ConnectError::Cancelled
+    ));
+    plugged.unplug_all();
+    assert!(matches!(
+        connections.enable(&host.id, &control),
+        Err(ConnectError::SecurityKey(FidoError::Missing))
+    ));
+    assert_eq!(connections.ask(), None);
+}
+
+/// Writes the fixture `scripts/tests/sshd.sh` installs, when the software key changes.
+#[test]
+fn the_security_key_fixture_is_current() {
+    let public = |verify| {
+        let key = handle(&SoftwareKey::new(None), verify);
+        key.public_key().to_openssh().expect("public key")
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/native/tests/fixtures/security-keys.pub");
+    let current = format!("{}\nverify-required {}\n", public(false), public(true));
+    if std::env::var_os("SSHABLE_WRITE_FIXTURES").is_some() {
+        fs::write(&path, &current).expect("written");
+    }
+    assert_eq!(fs::read_to_string(&path).expect("fixture"), current);
 }
 
 /// A clipboard in memory, shared with the test.

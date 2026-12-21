@@ -10,10 +10,12 @@
 //! Disabling a host, quitting and dropping [`Connections`] close the master and remove its socket.
 
 mod agent;
+mod ask;
 mod broker;
 mod helper;
 mod watch;
 
+pub use crate::connect::ask::Ask;
 pub use crate::connect::helper::helper;
 
 use std::collections::HashMap;
@@ -30,15 +32,20 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ssh_key::{Algorithm, PrivateKey};
 use zeroize::Zeroizing;
 
-use crate::connect::agent::Agent;
+use crate::connect::agent::{Agent, Signing};
+use crate::connect::ask::{Asks, Device};
 use crate::connect::broker::{Broker, Notes, Session};
 use crate::connect::helper::{BROKER, KNOWN};
 use crate::connect::watch::Watch;
 use crate::control::{ControlError, ControlPath, Target, secure};
+use crate::fido::{FidoError, SecurityKeys};
 use crate::store::{Host, Key, KeyKind, Totp, item_id};
 
 /// How long a sign-in may take: the TCP connect (`ConnectTimeout`), the prompts and slow PAM.
 const SIGN_IN: Duration = Duration::from_secs(45);
+/// The same with a security key (#35), whose PIN and touch take the person a while. `sshd` gives up
+/// after two minutes (`LoginGraceTime`).
+const SIGN_IN_BY_HAND: Duration = Duration::from_secs(110);
 /// How long a master gets to exit after `ssh -O exit` before it is killed.
 const EXIT: Duration = Duration::from_secs(3);
 const POLL: Duration = Duration::from_millis(100);
@@ -55,6 +62,8 @@ const STDERR_LIMIT: usize = 8 * 1024;
 
 /// What one sign-in needs, read from the unlocked store and wiped when dropped.
 pub struct Login {
+    /// The host's id and name, to say which one asks for a touch.
+    host: (String, String),
     target: Target,
     password: Option<Zeroizing<String>>,
     totp: Option<Zeroizing<Totp>>,
@@ -66,6 +75,8 @@ enum Identity {
     None,
     /// A decrypted private key, served by the agent.
     Agent(Box<PrivateKey>),
+    /// A FIDO2 key: its handle, signed for on the connected device (#35).
+    SecurityKey(Box<PrivateKey>),
     /// `ssh` signs through the token; the PIN answers `Enter PIN for`.
     Pkcs11 {
         provider: String,
@@ -90,6 +101,8 @@ struct Shared {
     helper: PathBuf,
     broker: Broker,
     logins: Box<Logins>,
+    security_keys: Arc<SecurityKeys>,
+    asks: Arc<Asks>,
     /// Enabled hosts by id. The watcher waits on `signal` with this lock.
     hosts: Mutex<HashMap<String, Entry>>,
     signal: Condvar,
@@ -202,8 +215,8 @@ pub enum ConnectError {
     Cancelled,
     /// The sign-in did not finish in time.
     Timeout,
-    /// The key type cannot sign here yet.
-    Unsupported(&'static str),
+    /// The host's security key did not sign.
+    SecurityKey(FidoError),
     /// The stored key does not open; the store is damaged.
     Key,
     /// `ssh` stopped for another reason; the text is its last line.
@@ -240,11 +253,10 @@ impl Login {
                     key.algorithm(),
                     Algorithm::SkEd25519 | Algorithm::SkEcdsaSha2NistP256
                 ) {
-                    return Err(ConnectError::Unsupported(
-                        "Security keys (FIDO2) cannot sign in yet (#35). Use a key file or a PKCS#11 token for this host.",
-                    ));
+                    Identity::SecurityKey(Box::new(key))
+                } else {
+                    Identity::Agent(Box::new(key))
                 }
-                Identity::Agent(Box::new(key))
             }
             Some(KeyKind::Pkcs11 { provider, pin, .. }) => Identity::Pkcs11 {
                 provider: provider.clone(),
@@ -252,6 +264,7 @@ impl Login {
             },
         };
         Ok(Self {
+            host: (host.id.clone(), host.name.clone()),
             target: Target {
                 host: host.address.clone(),
                 port: host.port,
@@ -285,10 +298,12 @@ impl Connections {
     }
 
     /// Readies `runtime` (created `0700`, refused when others can write to it), starts the broker
-    /// and the watcher. `helper` is the SSHable binary; `logins` reads a host's sign-in.
+    /// and the watcher. `helper` is the SSHable binary; `logins` reads a host's sign-in,
+    /// and hosts with a FIDO2 key sign on `security_keys`.
     pub fn new(
         runtime: &Path,
         helper: PathBuf,
+        security_keys: Arc<SecurityKeys>,
         logins: impl Fn(&str) -> Result<Login, ConnectError> + Send + Sync + 'static,
     ) -> Result<Self, ConnectError> {
         // Both paths become `ssh -o` values, which split on spaces and quotes.
@@ -310,6 +325,8 @@ impl Connections {
             helper,
             broker: Broker::start(runtime)?,
             logins: Box::new(logins),
+            security_keys,
+            asks: Arc::default(),
             hosts: Mutex::new(HashMap::new()),
             signal: Condvar::new(),
             checked: AtomicBool::new(false),
@@ -391,6 +408,21 @@ impl Connections {
     /// What host `id`'s row shows, or `None` when it is not enabled.
     pub fn state(&self, id: &str) -> Option<State> {
         self.shared.hosts().get(id).map(Entry::state)
+    }
+
+    /// The sign-in that waits for a touch or a PIN, if any (#35).
+    pub fn ask(&self) -> Option<Ask> {
+        self.shared.asks.current()
+    }
+
+    /// Gives the security key's PIN to the sign-in that asks for it. It is not kept.
+    pub fn answer(&self, pin: Zeroizing<String>) {
+        self.shared.asks.answer(pin);
+    }
+
+    /// Stops the sign-in that waits for the security key.
+    pub fn refuse(&self) {
+        self.shared.asks.cancel();
     }
 
     /// Checks every connection now and retries every waiting one without delay, as after a wake
@@ -665,6 +697,7 @@ impl Shared {
             return Err(ConnectError::NoHostKey);
         }
         let Login {
+            host,
             target,
             password,
             totp,
@@ -676,17 +709,31 @@ impl Shared {
             return Err(ConnectError::AlreadyOpen(path));
         }
         let owner = Arc::new(AtomicU32::new(0));
-        let (agent, pin, provider) = match identity {
+        let refused: Arc<Mutex<Option<FidoError>>> = Arc::default();
+        let refusal = || refused.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut turn = None;
+        let (signing, pin, provider) = match identity {
             Identity::None => (None, None, None),
-            Identity::Agent(key) => {
-                let socket = self.runtime.join(format!("agent-{}.sock", item_id()));
-                (
-                    Some(Agent::start(socket, key, Arc::clone(&owner))?),
-                    None,
-                    None,
-                )
+            Identity::Agent(key) => (Some(Signing::Held(key)), None, None),
+            Identity::SecurityKey(key) => {
+                turn = Some(self.asks.turn(cancel)?);
+                let device = Device {
+                    key,
+                    keys: Arc::clone(&self.security_keys),
+                    asks: Arc::clone(&self.asks),
+                    host,
+                    failure: Arc::clone(&refused),
+                };
+                (Some(Signing::Device(device)), None, None)
             }
             Identity::Pkcs11 { provider, pin } => (None, pin, Some(provider)),
+        };
+        let agent = match signing {
+            Some(signing) => {
+                let socket = self.runtime.join(format!("agent-{}.sock", item_id()));
+                Some(Agent::start(socket, signing, Arc::clone(&owner))?)
+            }
+            None => None,
         };
         let mut options = vec![
             "ControlMaster=yes".to_owned(),
@@ -743,9 +790,18 @@ impl Shared {
         let pid = child.id();
         owner.store(pid, std::sync::atomic::Ordering::Release);
         let stderr = drain(&mut child);
-        let outcome = wait(&mut child, control, &target, &path, cancel);
+        let limit = if turn.is_some() {
+            SIGN_IN_BY_HAND
+        } else {
+            SIGN_IN
+        };
+        // Once the security key failed there is nothing to wait for, whatever else `ssh` tries.
+        let stop = || cancel.load(Ordering::Acquire) || refusal().is_some();
+        let outcome = wait(&mut child, control, &target, &path, limit, stop);
         let notes = self.broker.finish(pid);
+        // Stops a request that still waits for the person, before the next host's turn.
         drop(agent);
+        drop(turn);
         if outcome == Outcome::Up {
             return Ok(Master {
                 child,
@@ -761,6 +817,16 @@ impl Shared {
         let output = stderr.join().unwrap_or_default();
         if let Err(error) = control.clear(&target, &path) {
             tracing::warn!(reason = error.code(), "native.control.clear-failed");
+        }
+        if !cancel.load(Ordering::Acquire)
+            && let Some(error) = refusal().take()
+        {
+            // Out of time while the key waited: no one was there, so SSHable does not ask again.
+            return Err(ConnectError::SecurityKey(if outcome == Outcome::Timeout {
+                FidoError::Timeout
+            } else {
+                error
+            }));
         }
         Err(match outcome {
             Outcome::Timeout => ConnectError::Timeout,
@@ -807,7 +873,7 @@ impl ConnectError {
             Self::Locked => "locked",
             Self::Cancelled => "cancelled",
             Self::Timeout => "timeout",
-            Self::Unsupported(_) => "unsupported",
+            Self::SecurityKey(_) => "security-key",
             Self::Key => "key",
             Self::Ssh(_) => "ssh",
             Self::Control(_) => "control",
@@ -816,7 +882,8 @@ impl ConnectError {
     }
 
     /// Whether trying again later may work. A refused sign-in is not retried: a wrong password
-    /// sent again and again can lock the account on the server.
+    /// sent again and again can lock the account on the server. Nor is a security key that no one
+    /// touched, which would blink for an absent person.
     fn retry(&self) -> bool {
         matches!(
             self,
@@ -865,7 +932,10 @@ impl fmt::Display for ConnectError {
             Self::Locked => formatter.write_str("The store is locked. Unlock it to connect."),
             Self::Cancelled => formatter.write_str("The host was turned off while it signed in."),
             Self::Timeout => formatter.write_str("The sign-in took too long and was stopped."),
-            Self::Unsupported(reason) => formatter.write_str(reason),
+            Self::SecurityKey(FidoError::Unknown) => formatter.write_str(
+                "The connected security key does not hold this host's key. Plug in the right one and try again.",
+            ),
+            Self::SecurityKey(error) => error.fmt(formatter),
             Self::Key => formatter.write_str("The host's stored key cannot be opened."),
             Self::Ssh(detail) => write!(formatter, "ssh stopped: {detail}"),
             Self::Control(error) => error.fmt(formatter),
@@ -906,9 +976,10 @@ fn wait(
     control: &ControlPath,
     target: &Target,
     path: &Path,
-    cancel: &AtomicBool,
+    limit: Duration,
+    stop: impl Fn() -> bool,
 ) -> Outcome {
-    let deadline = Instant::now() + SIGN_IN;
+    let deadline = Instant::now() + limit;
     loop {
         if !running(child) {
             return Outcome::Exited;
@@ -917,7 +988,7 @@ fn wait(
         if path.exists() && control.alive(target) {
             return Outcome::Up;
         }
-        if cancel.load(Ordering::Acquire) {
+        if stop() {
             return Outcome::Cancelled;
         }
         if Instant::now() > deadline {
@@ -1062,6 +1133,8 @@ fn escape(path: &Path) -> String {
 mod tests {
     use super::*;
 
+    use crate::fido::Hid;
+
     #[test]
     fn explains_failures_in_plain_words() {
         let none = Notes::default();
@@ -1123,6 +1196,7 @@ mod tests {
         let error = Connections::new(
             Path::new("/tmp/with space"),
             PathBuf::from("/bin/true"),
+            Arc::new(SecurityKeys::new(Box::new(Hid::default()))),
             |_: &str| Err(ConnectError::Locked),
         );
         assert!(matches!(error, Err(ConnectError::Ssh(_))));

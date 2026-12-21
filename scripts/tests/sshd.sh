@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # A throwaway sshd on 127.0.0.1:2222 and 127.0.0.2:2222 for the connection tests (#17, #18,
 # `apps/dap/tests/connect.rs`).
-# Run as root on a disposable machine or CI runner: it adds three users and a PAM service.
+# Run as root on a disposable machine or CI runner: it adds users and a PAM service.
 #
 #   sshable-pw    password (keyboard-interactive)
 #   sshable-totp  password, then a TOTP code (pam_google_authenticator)
 #   sshable-key   the passphrase-protected test key in packages/native/tests/fixtures
+#   sshable-sk    the FIDO2 test keys in packages/native/tests/fixtures, one of them only with its PIN
 #   sshable-token the P-256 test key the tests import into a SoftHSM token (PKCS#11)
 #
 # Needs openssh-server, libpam-google-authenticator, openssl and softhsm2; the reconnect test also
@@ -26,7 +27,7 @@ totp="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 fixture="${root}/packages/native/tests/fixtures/ed25519-passphrase"
 token="${root}/packages/native/tests/fixtures/p256-token.pem"
 
-for user in sshable-pw sshable-totp sshable-key sshable-token; do
+for user in sshable-pw sshable-totp sshable-key sshable-sk sshable-token; do
   id "${user}" >/dev/null 2>&1 || useradd --create-home --shell /bin/sh "${user}"
   echo "${user}:${password}" | chpasswd
 done
@@ -45,6 +46,11 @@ ssh-keygen -y -P "open sesame" -f "${copy}" >"${home}/.ssh/authorized_keys"
 rm -f "${copy}"
 chown sshable-key: "${home}/.ssh/authorized_keys"
 chmod 600 "${home}/.ssh/authorized_keys"
+
+home="$(getent passwd sshable-sk | cut -d: -f6)"
+install -d -m 700 -o sshable-sk -g sshable-sk "${home}/.ssh"
+install -m 600 -o sshable-sk -g sshable-sk "${root}/packages/native/tests/fixtures/security-keys.pub" \
+  "${home}/.ssh/authorized_keys"
 
 home="$(getent passwd sshable-token | cut -d: -f6)"
 install -d -m 700 -o sshable-token -g sshable-token "${home}/.ssh"
@@ -96,7 +102,7 @@ KbdInteractiveAuthentication yes
 PasswordAuthentication no
 PubkeyAuthentication yes
 AuthenticationMethods keyboard-interactive
-Match User sshable-key,sshable-token
+Match User sshable-key,sshable-sk,sshable-token
   AuthenticationMethods publickey
 CONFIG
 

@@ -7,6 +7,8 @@ export type StoreState = "missing" | "locked" | "unlocked";
 export type Row =
   | { status: "off"; failure: string | null }
   | { status: "connecting" }
+  | { status: "touch" }
+  | { status: "pin" }
   | { status: "connected" }
   | { status: "reconnecting"; reason: string | null }
   | { status: "locked" }
@@ -37,6 +39,12 @@ export type KeyView = {
   fingerprint: string;
 };
 
+/** A host whose sign-in waits for its security key: for a touch, or for the PIN `pin` explains. */
+export type Ask = { name: string; pin: string | null };
+
+/** An SSH key on a connected security key. */
+export type FoundKey = { application: string; user: string; fingerprint: string };
+
 export type Status = {
   store: StoreState;
   path: string | null;
@@ -47,6 +55,7 @@ export type Status = {
   password: boolean;
   /** The security keys that open the store; their names are missing while it is locked. */
   securityKeys: { id: string; name: string | null }[];
+  ask: Ask | null;
 };
 
 export type SecretChange =
@@ -133,6 +142,11 @@ export const api = {
     invoke<void>("add_security_key", { name, pin }),
   removeSecurityKey: (id: string) => invoke<void>("remove_security_key", { id }),
   cancelRequest: () => invoke<void>("cancel_request"),
+  answerAsk: (pin: string) => invoke<void>("answer_ask", { pin }),
+  refuseAsk: () => invoke<void>("refuse_ask"),
+  findKeys: (pin: string | null) => invoke<FoundKey[]>("find_keys", { pin }),
+  addFoundKey: (name: string, fingerprint: string) =>
+    invoke<KeyView>("add_found_key", { name, fingerprint }),
   lock: () => invoke<void>("lock"),
   openStore: () => invoke<boolean>("open_store"),
   exportStore: () => invoke<boolean>("export_store"),

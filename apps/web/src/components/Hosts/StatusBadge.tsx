@@ -4,6 +4,8 @@ import type { FC } from "react";
 const LABELS: Record<Row["status"], string> = {
   off: "Off",
   connecting: "Connecting",
+  touch: "Touch Your Key",
+  pin: "Enter PIN",
   connected: "Connected",
   reconnecting: "Reconnecting",
   locked: "Locked",
@@ -13,6 +15,8 @@ const LABELS: Record<Row["status"], string> = {
 const COLORS: Record<Row["status"], string> = {
   off: "bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200",
   connecting: "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-100",
+  touch: "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-100",
+  pin: "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-100",
   connected: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-100",
   reconnecting: "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-100",
   locked: "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-100",

@@ -9,7 +9,7 @@ description = "Shared Rust for the SSHable desktop app: app setup, settings, con
 
 [features]
 # The software security key of the tests, for `apps/dap` too. Never in a build people run.
-testing = ["p256/ecdsa"]
+testing = ["dep:ed25519-dalek"]
 
 [dependencies]
 aes.workspace = true
@@ -19,6 +19,7 @@ ciborium.workspace = true
 data-encoding.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
+ed25519-dalek = { workspace = true, optional = true }
 p256.workspace = true
 region.workspace = true
 rsauth.workspace = true
@@ -37,7 +38,7 @@ zbus.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-p256 = { workspace = true, features = ["ecdsa"] }
+ed25519-dalek.workspace = true
 
 [lints]
 workspace = true

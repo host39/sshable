@@ -1,4 +1,5 @@
-//! A private SSH agent for one sign-in (ADR-001): it holds the host's one decrypted key and
+//! A private SSH agent for one sign-in (ADR-001): it holds the host's one decrypted key, or signs
+//! on the person's security key, and
 //! answers only the master SSHable started, on a socket in the runtime folder. The passphrase
 //! never reaches `ssh`, and no decrypted key touches the disk.
 //!
@@ -20,6 +21,8 @@ use ssh_key::private::KeypairData;
 use ssh_key::{HashAlg, PrivateKey, Signature};
 use zeroize::Zeroizing;
 
+use crate::connect::ask::Device;
+
 const FAILURE: u8 = 5;
 const REQUEST_IDENTITIES: u8 = 11;
 const IDENTITIES_ANSWER: u8 = 12;
@@ -31,6 +34,14 @@ const RSA_SHA2_512: u32 = 4;
 /// OpenSSH's own agent refuses longer messages.
 const MESSAGE_LIMIT: usize = 256 * 1024;
 
+/// What signs for the one key.
+pub(crate) enum Signing {
+    /// The decrypted private key.
+    Held(Box<PrivateKey>),
+    /// A security key, which the person touches (#35).
+    Device(Device),
+}
+
 pub(crate) struct Agent {
     path: PathBuf,
     stop: Arc<AtomicBool>,
@@ -41,7 +52,7 @@ pub(crate) struct Agent {
 
 impl Agent {
     /// Serves `key` at `path` to the process whose id `owner` holds once the master starts.
-    pub fn start(path: PathBuf, key: Box<PrivateKey>, owner: Arc<AtomicU32>) -> io::Result<Self> {
+    pub fn start(path: PathBuf, key: Signing, owner: Arc<AtomicU32>) -> io::Result<Self> {
         let listener = UnixListener::bind(&path)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -62,7 +73,7 @@ impl Agent {
                     if let Ok(clone) = stream.try_clone() {
                         *serving.lock().unwrap_or_else(PoisonError::into_inner) = Some(clone);
                     }
-                    if let Err(error) = serve(stream, &key) {
+                    if let Err(error) = serve(stream, &key, &stopping) {
                         tracing::warn!(error = %error, "native.agent.connection.failed");
                     }
                     serving
@@ -113,7 +124,7 @@ fn owned(stream: &UnixStream, owner: u32) -> bool {
     })
 }
 
-fn serve(mut stream: UnixStream, key: &PrivateKey) -> io::Result<()> {
+fn serve(mut stream: UnixStream, key: &Signing, stop: &Arc<AtomicBool>) -> io::Result<()> {
     loop {
         let mut length = [0u8; 4];
         match stream.read_exact(&mut length) {
@@ -127,7 +138,7 @@ fn serve(mut stream: UnixStream, key: &PrivateKey) -> io::Result<()> {
         }
         let mut message = Zeroizing::new(vec![0u8; length]);
         stream.read_exact(&mut message)?;
-        let reply = respond(key, &message).unwrap_or_else(|| vec![FAILURE]);
+        let reply = respond(key, &message, stop).unwrap_or_else(|| vec![FAILURE]);
         let length = u32::try_from(reply.len()).map_err(io::Error::other)?;
         stream.write_all(&length.to_be_bytes())?;
         stream.write_all(&reply)?;
@@ -135,10 +146,14 @@ fn serve(mut stream: UnixStream, key: &PrivateKey) -> io::Result<()> {
 }
 
 /// The reply to one message, or `None` for a failure.
-fn respond(key: &PrivateKey, message: &[u8]) -> Option<Vec<u8>> {
+fn respond(key: &Signing, message: &[u8], stop: &Arc<AtomicBool>) -> Option<Vec<u8>> {
     let (&kind, body) = message.split_first()?;
     let mut body = Decoder::from_bytes(body).ok()?;
-    let blob = key.public_key().to_bytes().ok()?;
+    let public = match key {
+        Signing::Held(key) => key.public_key(),
+        Signing::Device(device) => device.key.public_key(),
+    };
+    let blob = public.to_bytes().ok()?;
     let mut reply = Vec::new();
     match kind {
         REQUEST_IDENTITIES => {
@@ -154,9 +169,12 @@ fn respond(key: &PrivateKey, message: &[u8]) -> Option<Vec<u8>> {
             if requested != blob {
                 return None;
             }
-            let signature = sign(key, &data, flags)?;
+            let signature = match key {
+                Signing::Held(key) => sign(key, &data, flags)?.encode_vec().ok()?,
+                Signing::Device(device) => device.sign(&data, stop)?,
+            };
             reply.push(SIGN_RESPONSE);
-            signature.encode_vec().ok()?.encode(&mut reply).ok()?;
+            signature.encode(&mut reply).ok()?;
         }
         _ => return None,
     }
@@ -192,10 +210,14 @@ mod tests {
         PrivateKey::from(Ed25519Keypair::from_seed(&[7u8; 32]))
     }
 
+    fn held(key: &PrivateKey) -> Signing {
+        Signing::Held(Box::new(key.clone()))
+    }
+
     #[test]
     fn lists_its_one_key() {
         let key = key();
-        let reply = respond(&key, &[REQUEST_IDENTITIES]).expect("answer");
+        let reply = respond(&held(&key), &[REQUEST_IDENTITIES], &Arc::default()).expect("answer");
         let mut body = Decoder::from_bytes(&reply[1..]).expect("decoder");
         assert_eq!(reply[0], IDENTITIES_ANSWER);
         assert_eq!(u32::decode(&mut body).expect("count"), 1);
@@ -217,7 +239,7 @@ mod tests {
             .encode(&mut request)
             .expect("data");
         0u32.encode(&mut request).expect("flags");
-        let reply = respond(&key, &request).expect("signed");
+        let reply = respond(&held(&key), &request, &Arc::default()).expect("signed");
         assert_eq!(reply[0], SIGN_RESPONSE);
         let mut body = Decoder::from_bytes(&reply[1..]).expect("decoder");
         let encoded = Vec::<u8>::decode(&mut body).expect("signature");
@@ -235,12 +257,12 @@ mod tests {
             .expect("blob");
         b"x".as_slice().encode(&mut foreign).expect("data");
         0u32.encode(&mut foreign).expect("flags");
-        assert!(respond(&key, &foreign).is_none());
+        assert!(respond(&held(&key), &foreign, &Arc::default()).is_none());
     }
 
     #[test]
     fn fails_other_messages() {
-        assert!(respond(&key(), &[27]).is_none());
-        assert!(respond(&key(), &[]).is_none());
+        assert!(respond(&held(&key()), &[27], &Arc::default()).is_none());
+        assert!(respond(&held(&key()), &[], &Arc::default()).is_none());
     }
 }

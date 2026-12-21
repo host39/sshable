@@ -47,6 +47,10 @@ fn refresh(app: &AppHandle, tray: &TrayIcon, mut shown: TrayView) {
         if view == shown {
             continue;
         }
+        // A reconnect in the background may need a touch or a PIN, and only the window says so.
+        if view.asks && !shown.asks {
+            sshable_native::show(app);
+        }
         let updated = menu(app, &view)
             .and_then(|menu| tray.set_menu(Some(menu)))
             .and_then(|()| tray.set_icon(Some(icon(view.glance))))

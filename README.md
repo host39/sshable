@@ -41,7 +41,7 @@ chmod +x SSHable_*.AppImage && ./SSHable_*.AppImage
 | logind and a desktop session | Locking before sleep, on screen lock and after idle ([locking](docs/locking.md)). Without them the store locks only by hand |
 | AppIndicator library | The tray icon (`libayatana-appindicator3-1`). The `.deb` depends on it; the AppImage carries it |
 | Tray support on GNOME | GNOME shows tray icons only with the AppIndicator extension (`gnome-shell-extension-appindicator`). Without it, closing the window keeps SSHable running and starting SSHable again shows the window |
-| A udev rule for security keys | Unlocking with a FIDO2 key ([security keys](docs/security-keys.md)). systemd and `libfido2-1` ship it |
+| A udev rule for security keys | Unlocking and signing in with a FIDO2 key ([security keys](docs/security-keys.md)). systemd and `libfido2-1` ship it |
 
 Start at Login is off by default. Turning it on writes an XDG autostart entry (`~/.config/autostart/SSHable.desktop`) that starts SSHable with its window hidden.
 

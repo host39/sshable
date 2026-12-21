@@ -19,9 +19,9 @@ SSHable has its own CTAP2 client in `packages/native/src/fido/`, limited to what
 | Part | Decision |
 | --- | --- |
 | Transport | USB HID through Linux `hidraw`, found in sysfs by the FIDO usage page. No C library; the person needs only the udev rule their distribution ships |
-| Commands | `getInfo`, `clientPIN` (protocols one and two, PIN and built-in verification tokens), `makeCredential`, `getAssertion` with `hmac-secret` |
+| Commands | `getInfo`, `clientPIN` (protocols one and two, PIN and built-in verification tokens), `makeCredential`, `getAssertion` with `hmac-secret`, `credentialManagement` to list resident SSH keys |
 | Boundary | A `Finder` lists devices and a `Reports` device moves 64-byte reports. Everything above runs the same on hardware and in tests |
-| Tests | A software security key behind the same boundary, itself checked with python-fido2 as an independent client (`scripts/tests/software-key.py`) |
+| Tests | A software security key behind the same boundary, itself checked with python-fido2 as an independent client (`scripts/tests/software-key.py`); its SSH signatures are checked by a real `sshd` |
 | RSAuth | `StoreKey` implements RSAuth's `Authenticator`, so the vault format and the order of wrapping and proving stay RSAuth's |
 
 When RSAuth ships its own client, SSHable can swap `StoreKey` without a store format change.

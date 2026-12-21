@@ -15,6 +15,8 @@ pub enum FidoError {
     Registered,
     /// The connected key only speaks U2F, or lacks `hmac-secret`.
     Unsupported,
+    /// The connected key cannot list the keys it holds.
+    Unlisted,
     /// The key asks for its PIN.
     PinNeeded,
     /// The PIN is wrong; how many tries are left before the key blocks it, when the key says.
@@ -68,6 +70,7 @@ impl FidoError {
             Self::Unknown => "unknown",
             Self::Registered => "registered",
             Self::Unsupported => "unsupported",
+            Self::Unlisted => "unlisted",
             Self::PinNeeded => "pin-needed",
             Self::WrongPin(_) => "wrong-pin",
             Self::Replug => "replug",
@@ -99,6 +102,9 @@ impl fmt::Display for FidoError {
             Self::Registered => formatter.write_str("This security key is already registered."),
             Self::Unsupported => formatter.write_str(
                 "This security key cannot be used: it needs FIDO2 with the hmac-secret extension.",
+            ),
+            Self::Unlisted => formatter.write_str(
+                "This security key cannot list its SSH keys. Import the id_*_sk file instead.",
             ),
             Self::PinNeeded => formatter.write_str("Enter the security key's PIN."),
             Self::WrongPin(Some(left)) => write!(
