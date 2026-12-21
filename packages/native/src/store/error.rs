@@ -31,6 +31,10 @@ pub enum StoreError {
     NotFound,
     /// A host still signs in with the key.
     InUse,
+    /// Removing this would leave no way, or no spare way, to unlock the store.
+    LastWay,
+    /// The security key has no PRF (`hmac-secret`) output to unlock with.
+    NoPrf,
     Io(io::Error),
 }
 
@@ -59,6 +63,10 @@ impl fmt::Display for StoreError {
             Self::InUse => {
                 formatter.write_str("A host still uses this key. Pick another key there first.")
             }
+            Self::LastWay => formatter.write_str(
+                "This cannot be removed: without a password the store needs a security key, and removing the password needs two of them.",
+            ),
+            Self::NoPrf => formatter.write_str("This security key cannot unlock a store."),
             Self::Io(error) => write!(formatter, "The store file cannot be used: {error}"),
         }
     }
@@ -78,6 +86,7 @@ impl From<VaultError> for StoreError {
             VaultError::WrongSecret => Self::WrongPassword,
             VaultError::WeakPassphrase(minimum) => Self::WeakPassword(minimum),
             VaultError::Rollback => Self::Rollback,
+            VaultError::NoPrf => Self::NoPrf,
             VaultError::UnknownVaultScheme(_)
             | VaultError::UnknownScheme(_)
             | VaultError::UnknownAlgorithm(_) => Self::Format,

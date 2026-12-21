@@ -25,7 +25,13 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         lock,
         open_store,
         export_store,
+        unlock_with_key,
+        add_security_key,
+        remove_security_key,
+        cancel_request,
         change_password,
+        remove_password,
+        set_password,
         add_host,
         edit_host,
         remove_host,
@@ -102,13 +108,34 @@ async fn create_store(handle: AppHandle, password: String) -> Result<(), Failure
     run(handle, move |app| app.create(&password)).await
 }
 
-/// Unlocks, then turns the enabled hosts back on in the background.
 #[tauri::command]
 async fn unlock(handle: AppHandle, password: String, anyway: bool) -> Result<(), Failure> {
     let password = zeroize::Zeroizing::new(password);
+    resume(handle, move |app| app.unlock(&password, anyway)).await
+}
+
+/// Unlocks with a security key; returns once it was touched.
+#[tauri::command]
+async fn unlock_with_key(
+    handle: AppHandle,
+    pin: Option<String>,
+    anyway: bool,
+) -> Result<(), Failure> {
+    let pin = pin.map(zeroize::Zeroizing::new);
+    resume(handle, move |app| {
+        app.unlock_with_key(pin.as_ref().map(|pin| pin.as_str()), anyway)
+    })
+    .await
+}
+
+/// Runs `unlock`, then turns the enabled hosts back on in the background.
+async fn resume(
+    handle: AppHandle,
+    unlock: impl FnOnce(&App) -> Result<(), Failure> + Send + 'static,
+) -> Result<(), Failure> {
     let resuming = handle.clone();
     let waiting = run(handle, move |app| {
-        app.unlock(&password, anyway)?;
+        unlock(app)?;
         Ok(app.waiting())
     })
     .await?;
@@ -117,6 +144,30 @@ async fn unlock(handle: AppHandle, password: String, anyway: bool) -> Result<(),
         tauri::async_runtime::spawn_blocking(move || handle.state::<App>().reconnect(&id));
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn add_security_key(
+    handle: AppHandle,
+    name: String,
+    pin: Option<String>,
+) -> Result<(), Failure> {
+    let pin = pin.map(zeroize::Zeroizing::new);
+    run(handle, move |app| {
+        app.add_security_key(&name, pin.as_ref().map(|pin| pin.as_str()))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remove_security_key(handle: AppHandle, id: String) -> Result<(), Failure> {
+    run(handle, move |app| app.remove_security_key(&id)).await
+}
+
+/// Stops the security key request that waits for a touch.
+#[tauri::command]
+fn cancel_request(handle: AppHandle) {
+    handle.state::<App>().cancel_request();
 }
 
 #[tauri::command]
@@ -202,6 +253,18 @@ async fn change_password(handle: AppHandle, current: String, new: String) -> Res
     let current = zeroize::Zeroizing::new(current);
     let new = zeroize::Zeroizing::new(new);
     run(handle, move |app| app.change_password(&current, &new)).await
+}
+
+#[tauri::command]
+async fn remove_password(handle: AppHandle, current: String) -> Result<(), Failure> {
+    let current = zeroize::Zeroizing::new(current);
+    run(handle, move |app| app.remove_password(&current)).await
+}
+
+#[tauri::command]
+async fn set_password(handle: AppHandle, new: String) -> Result<(), Failure> {
+    let new = zeroize::Zeroizing::new(new);
+    run(handle, move |app| app.set_password(&new)).await
 }
 
 #[tauri::command]

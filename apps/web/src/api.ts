@@ -43,6 +43,10 @@ export type Status = {
   problem: string | null;
   hosts: HostView[];
   keys: KeyView[];
+  /** Whether the store opens with a password. */
+  password: boolean;
+  /** The security keys that open the store; their names are missing while it is locked. */
+  securityKeys: { id: string; name: string | null }[];
 };
 
 export type SecretChange =
@@ -85,8 +89,8 @@ export type PickerView = {
   hosts: { id: string; name: string; secrets: { id: string; name: string }[] }[];
 };
 
-/** A failed command: `kind` is `rollback` when Open Anyway may help. */
-export type Failure = { kind: "rollback" | "error"; message: string };
+/** A failed command: `rollback` when Open Anyway may help, `pin` when a security key wants its PIN. */
+export type Failure = { kind: "rollback" | "pin" | "error"; message: string };
 
 /** The person-facing text of a failed command. */
 export function failureText(error: unknown): string {
@@ -98,6 +102,10 @@ export function failureText(error: unknown): string {
 
 export function isRollback(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as Failure).kind === "rollback";
+}
+
+export function wantsPin(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as Failure).kind === "pin";
 }
 
 /** The form of a saved host with every secret kept, for Test Connection and toggles of fields. */
@@ -119,11 +127,19 @@ export const api = {
   status: () => invoke<Status>("status"),
   createStore: (password: string) => invoke<void>("create_store", { password }),
   unlock: (password: string, anyway = false) => invoke<void>("unlock", { password, anyway }),
+  unlockWithKey: (pin: string | null, anyway = false) =>
+    invoke<void>("unlock_with_key", { pin, anyway }),
+  addSecurityKey: (name: string, pin: string | null) =>
+    invoke<void>("add_security_key", { name, pin }),
+  removeSecurityKey: (id: string) => invoke<void>("remove_security_key", { id }),
+  cancelRequest: () => invoke<void>("cancel_request"),
   lock: () => invoke<void>("lock"),
   openStore: () => invoke<boolean>("open_store"),
   exportStore: () => invoke<boolean>("export_store"),
   changePassword: (current: string, next: string) =>
     invoke<void>("change_password", { current, new: next }),
+  removePassword: (current: string) => invoke<void>("remove_password", { current }),
+  setPassword: (next: string) => invoke<void>("set_password", { new: next }),
   addHost: (form: HostForm) => invoke<string>("add_host", { form }),
   editHost: (id: string, form: HostForm) => invoke<void>("edit_host", { id, form }),
   removeHost: (id: string) => invoke<void>("remove_host", { id }),

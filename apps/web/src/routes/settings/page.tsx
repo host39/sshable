@@ -2,6 +2,7 @@ import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { api, failureText, type SettingsView, type WhileLocked } from "@web/api";
 import Button from "@web/components/Button/Button";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { KeyRequest } from "@web/components/Store/KeyRequest";
 import { log } from "@web/logging";
 import path from "@web/routes/path";
 import { useStatus } from "@web/status/StatusProvider";
@@ -12,6 +13,7 @@ type Note = { text: string; error: boolean };
 
 /** Per machine settings, the store's password and moving the store to another computer. */
 const SettingsPage: FC = () => {
+  const { status } = useStatus();
   const [form, setForm] = useState<SettingsView | null>(null);
   const [login, setLogin] = useState(false);
 
@@ -43,7 +45,8 @@ const SettingsPage: FC = () => {
       >
         Keys
       </Link>
-      <ChangePassword />
+      <SecurityKeys />
+      {status?.password === false ? <SetPassword /> : <ChangePassword />}
       <MoveStore />
     </section>
   );
@@ -231,7 +234,144 @@ const StartAtLogin: FC<{ enabled: boolean; onChange: (enabled: boolean) => void 
   );
 };
 
+/** The security keys that open the store (#15). */
+const SecurityKeys: FC = () => {
+  const { status, refresh } = useStatus();
+  const [name, setName] = useState("");
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [note, setNote] = useState<Note | null>(null);
+  const keys = status?.securityKeys ?? [];
+
+  const add = async (pin: string | null) => {
+    setNote(null);
+    await api.addSecurityKey(name.trim(), pin);
+    setNote({ text: `${name.trim()} now unlocks the store.`, error: false });
+    setName("");
+    await refresh();
+  };
+
+  const remove = async (id: string) => {
+    setConfirming(null);
+    try {
+      await api.removeSecurityKey(id);
+      setNote({
+        text: "Removed. Copies of the store made before still open with it.",
+        error: false,
+      });
+      await refresh();
+    } catch (failure) {
+      setNote({ text: failureText(failure), error: true });
+    }
+  };
+
+  return (
+    <Panel title="Security Keys">
+      <p className="hint">
+        Unlock the store by touching a FIDO2 key. Add a second one in case the first is lost.
+      </p>
+      {keys.length > 0 && (
+        <ul aria-label="Security Keys" className="host-list">
+          {keys.map((key) => (
+            <li key={key.id} className="flex items-center gap-2 px-3 py-2">
+              <span className="min-w-0 flex-1 truncate text-sm font-medium">{key.name}</span>
+              <button
+                type="button"
+                className="text-button"
+                aria-label={`Remove ${key.name}${confirming === key.id ? " for good" : ""}`}
+                onClick={() => (confirming === key.id ? remove(key.id) : setConfirming(key.id))}
+              >
+                {confirming === key.id ? "Remove for Good" : "Remove"}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <KeyRequest
+        request={add}
+        label="Add Security Key"
+        touch="Touch your security key each time it blinks, three times in all."
+      >
+        <label className="field-label">
+          Name
+          <input
+            className="field"
+            value={name}
+            maxLength={64}
+            onChange={(event) => setName(event.target.value)}
+            required
+          />
+        </label>
+      </KeyRequest>
+      <Message note={note} />
+    </Panel>
+  );
+};
+
+/** For a store that opens only with security keys. */
+const SetPassword: FC = () => {
+  const { refresh } = useStatus();
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const set = async (event: FormEvent) => {
+    event.preventDefault();
+    if (next !== confirm) {
+      setError("The passwords do not match.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await api.setPassword(next);
+      await refresh();
+    } catch (failure) {
+      setError(failureText(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={set}>
+      <Panel title="Set Password">
+        <p className="hint">This store opens only with its security keys.</p>
+        <PasswordField label="New Password" value={next} onChange={setNext} fresh />
+        <PasswordField label="Confirm New Password" value={confirm} onChange={setConfirm} fresh />
+        <Message note={error ? { text: error, error: true } : null} />
+        <Button type="submit" className="self-start" disabled={busy}>
+          {busy ? "Setting" : "Set Password"}
+        </Button>
+      </Panel>
+    </form>
+  );
+};
+
+type PasswordFieldProps = {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  /** A password being chosen, not the current one. */
+  fresh?: boolean;
+};
+
+const PasswordField: FC<PasswordFieldProps> = ({ label, value, onChange, fresh }) => (
+  <label className="field-label">
+    {label}
+    <input
+      className="field"
+      type="password"
+      autoComplete={fresh ? "new-password" : "current-password"}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      required
+    />
+  </label>
+);
+
 const ChangePassword: FC = () => {
+  const { status, refresh } = useStatus();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -262,32 +402,44 @@ const ChangePassword: FC = () => {
     }
   };
 
+  const remove = async () => {
+    setBusy(true);
+    setNote(null);
+    try {
+      await api.removePassword(current);
+      await refresh();
+    } catch (failure) {
+      setNote({ text: failureText(failure), error: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <form onSubmit={change}>
       <Panel title="Change Password">
-        {(
-          [
-            ["Current Password", current, setCurrent, "current-password"],
-            ["New Password", next, setNext, "new-password"],
-            ["Confirm New Password", confirm, setConfirm, "new-password"],
-          ] as const
-        ).map(([label, value, set, complete]) => (
-          <label key={label} className="field-label">
-            {label}
-            <input
-              className="field"
-              type="password"
-              autoComplete={complete}
-              value={value}
-              onChange={(event) => set(event.target.value)}
-              required
-            />
-          </label>
-        ))}
+        <PasswordField label="Current Password" value={current} onChange={setCurrent} />
+        <PasswordField label="New Password" value={next} onChange={setNext} fresh />
+        <PasswordField label="Confirm New Password" value={confirm} onChange={setConfirm} fresh />
         <Message note={note} />
         <Button type="submit" className="self-start" disabled={busy}>
           {busy ? "Changing" : "Change Password"}
         </Button>
+        {(status?.securityKeys.length ?? 0) >= 2 && (
+          <>
+            <p className="hint">
+              With two security keys the password can go. Fill in only the current one.
+            </p>
+            <Button
+              variant="white"
+              className="self-start"
+              disabled={busy || current === ""}
+              onClick={remove}
+            >
+              Remove Password
+            </Button>
+          </>
+        )}
       </Panel>
     </form>
   );
@@ -331,7 +483,8 @@ const MoveStore: FC = () => {
     <Panel title="Store">
       <span className="mono text-slate-500 dark:text-slate-400">{status?.path}</span>
       <p className="hint">
-        Export a copy to use the same hosts on another computer. It opens with the same password.
+        Export a copy to use the same hosts on another computer. It opens with the same password and
+        security keys.
       </p>
       <Button variant="white" className="self-start" onClick={exportStore}>
         Export Store

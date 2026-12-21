@@ -43,7 +43,7 @@ SSHable runs the system `ssh` as the control master, one child process per enabl
 
 ### Hardware Keys
 
-- **FIDO2 (`sk-ed25519`, `sk-ecdsa`).** The store keeps the key handle (the content of the `id_*_sk` file: credential id, application, flags), the public key and whether the key wants a PIN. OpenSSH's own security key path needs the handle as a file on disk, so instead SSHable's agent signs through libfido2 on the device itself. The window shows **Touch Your Key** while the agent waits, and asks for the PIN when the key requires one. Resident keys can be imported from the device. A spike with a real key belongs to #17; without one, tests use a software authenticator and the PR says so.
+- **FIDO2 (`sk-ed25519`, `sk-ecdsa`).** The store keeps the key handle (the content of the `id_*_sk` file: credential id, application, flags), the public key and whether the key wants a PIN. OpenSSH's own security key path needs the handle as a file on disk, so instead SSHable's agent signs on the device itself through SSHable's CTAP2 client ([ADR-003](./003-security-key-client.md)). The window shows **Touch Your Key** while the agent waits, and asks for the PIN when the key requires one. Resident keys can be imported from the device. A spike with a real key belongs to #17; without one, tests use a software authenticator and the PR says so.
 - **PIV and PKCS#11.** The store keeps the provider library path, the token label or slot and the public key. The master gets `PKCS11Provider=<path>`, so OpenSSH's `ssh-pkcs11-helper` does the signing and asks for the PIN through askpass, which SSHable answers from the store or by asking in its window. The library path is not secret.
 
 ### Host Keys
@@ -76,7 +76,7 @@ Tauri 2 (2.13 at the time of writing) with a Rust core in `packages/native` and 
 ### Negative
 
 - SSHable depends on the system OpenSSH (8.5 or newer) and on prompt texts, which PAM modules word differently. Unknown prompts fail with their text shown, and the match list grows as hosts need it.
-- FIDO2 signing reimplements what OpenSSH already does with a handle file, through libfido2, and needs a real key to verify.
+- FIDO2 signing reimplements what OpenSSH already does with a handle file, through its own client (ADR-003), and needs a real key to verify.
 - The person's terminal must use the same `ControlPath` pattern and resolve the host the same way, or `%C` differs and `ssh` signs in on its own.
 - Wayland global shortcuts depend on the desktop; some desktops need a manual binding.
 

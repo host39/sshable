@@ -2,20 +2,21 @@ use super::*;
 
 use crate::app::views::SecretChange;
 use crate::clipboard::tests::FakeBoard;
+use crate::fido::{SoftwareKey, SoftwareKeys};
 
 const CHEAP: Cost = Cost::fixed(19 * 1024, 1);
 const PASSWORD: &str = "correct horse battery staple";
 
-/// A throwaway home: settings, seen epochs, runtime folder and store under one folder, and a
-/// clipboard in memory.
-struct Scratch(PathBuf, FakeBoard);
+/// A throwaway home: settings, seen epochs, runtime folder and store under one folder, a
+/// clipboard in memory and the software security keys plugged in.
+struct Scratch(PathBuf, FakeBoard, SoftwareKeys);
 
 impl Scratch {
     fn new(name: &str) -> Self {
         let root = std::env::temp_dir().join(format!("sshable-app-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("scratch folder");
-        Self(root, FakeBoard::default())
+        Self(root, FakeBoard::default(), SoftwareKeys::default())
     }
 
     /// An app whose store lives in the scratch folder.
@@ -37,6 +38,7 @@ impl Scratch {
             },
             CHEAP,
             Box::new(self.1.clone()),
+            Box::new(self.2.clone()),
         )
         .expect("app")
     }
@@ -353,4 +355,110 @@ fn saves_quick_secret_settings_and_sets_up_the_shortcuts() {
     ] {
         assert!(app.save_settings(bad).is_err());
     }
+}
+
+const PIN: &str = "2468";
+
+#[test]
+fn unlocks_with_the_password_and_each_security_key() {
+    let scratch = Scratch::new("security-keys");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    app.add_host(form("router")).expect("host");
+    let (one, two) = (SoftwareKey::new(Some(PIN)), SoftwareKey::new(Some("1357")));
+    for (key, name, pin) in [(&one, "Desk", PIN), (&two, "Safe", "1357")] {
+        scratch.2.unplug_all();
+        scratch.2.plug(key);
+        let asked = app.add_security_key(name, None).expect_err("needs the PIN");
+        assert_eq!(asked.kind, "pin");
+        app.add_security_key(name, Some(pin)).expect("added");
+        assert_eq!(key.touches(), 3);
+        assert!(app.add_security_key("Again", Some(pin)).is_err());
+    }
+    let names: Vec<_> = app
+        .status()
+        .security_keys
+        .into_iter()
+        .map(|key| key.name)
+        .collect();
+    assert_eq!(names, [Some("Desk".to_owned()), Some("Safe".to_owned())]);
+
+    for (key, pin) in [(&one, PIN), (&two, "1357")] {
+        app.lock();
+        let status = app.status();
+        assert!(status.password && status.hosts.is_empty());
+        assert_eq!(status.security_keys.len(), 2);
+        assert!(status.security_keys.iter().all(|key| key.name.is_none()));
+        scratch.2.unplug_all();
+        assert!(app.unlock_with_key(Some(pin), false).is_err());
+        scratch.2.plug(key);
+        assert_eq!(
+            app.unlock_with_key(Some("0000"), false)
+                .expect_err("wrong PIN")
+                .kind,
+            "pin"
+        );
+        app.unlock_with_key(Some(pin), false).expect("unlocked");
+        assert_eq!(app.status().hosts.len(), 1);
+    }
+    app.lock();
+    app.unlock(PASSWORD, false)
+        .expect("the password still works");
+}
+
+#[test]
+fn never_removes_the_last_way_in() {
+    let scratch = Scratch::new("last-way");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    let keys = [SoftwareKey::new(Some(PIN)), SoftwareKey::new(Some(PIN))];
+    for (key, name) in keys.iter().zip(["One", "Two"]) {
+        assert!(app.remove_password(PASSWORD).is_err(), "needs two keys");
+        scratch.2.unplug_all();
+        scratch.2.plug(key);
+        app.add_security_key(name, Some(PIN)).expect("added");
+    }
+    assert!(app.set_password("another long password").is_err());
+    assert!(app.remove_password("wrong password here").is_err());
+    app.remove_password(PASSWORD).expect("removed");
+    assert!(!app.status().password);
+    app.lock();
+    assert!(app.unlock(PASSWORD, false).is_err());
+    app.unlock_with_key(Some(PIN), false).expect("unlocked");
+
+    let ids: Vec<_> = app
+        .status()
+        .security_keys
+        .into_iter()
+        .map(|key| key.id)
+        .collect();
+    app.remove_security_key(&ids[0]).expect("one remains");
+    assert!(app.remove_security_key(&ids[1]).is_err(), "the last way in");
+    app.set_password("another long password").expect("set");
+    app.remove_security_key(&ids[1])
+        .expect("the password remains");
+    app.lock();
+    assert!(app.unlock_with_key(Some(PIN), false).is_err());
+    app.unlock("another long password", false)
+        .expect("unlocked");
+}
+
+#[test]
+fn locking_stops_a_waiting_security_key() {
+    let scratch = Scratch::new("waiting");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    let key = SoftwareKey::new(Some(PIN));
+    key.attend(false);
+    scratch.2.plug(&key);
+    std::thread::scope(|scope| {
+        let adding = scope.spawn(|| app.add_security_key("Desk", Some(PIN)));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // The window keeps working while the key blinks.
+        assert_eq!(app.status().store, StoreState::Unlocked);
+        app.lock();
+        assert!(adding.join().expect("thread").is_err());
+    });
+    app.unlock(PASSWORD, false).expect("unlocked");
+    assert!(app.status().security_keys.is_empty());
 }

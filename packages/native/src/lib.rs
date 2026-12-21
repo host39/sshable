@@ -7,6 +7,7 @@ mod app;
 mod clipboard;
 mod connect;
 mod control;
+mod fido;
 mod harden;
 mod scan;
 mod settings;
@@ -15,18 +16,22 @@ mod triggers;
 
 pub use crate::app::{
     App, Bind, Failure, Glance, HostForm, HostView, KeyForm, KeyView, PICKER, Paths, PickerHost,
-    PickerView, Repeat, Row, ScanView, SecretChange, SecretForm, SecretView, SettingsForm, Status,
-    StoreState, TrayHost, TrayView, handler, pick, repeat,
+    PickerView, Repeat, Row, ScanView, SecretChange, SecretForm, SecretView, SecurityKeyView,
+    SettingsForm, Status, StoreState, TrayHost, TrayView, handler, pick, repeat,
 };
 pub use crate::clipboard::{Board, Clipboard, SystemBoard};
 pub use crate::connect::{ConnectError, Connections, Login, State, helper};
 pub use crate::control::{ControlError, ControlPath, Target, too_long};
+pub use crate::fido::{FidoError, Finder, Hid, REPORT, Reports};
+#[cfg(any(test, feature = "testing"))]
+pub use crate::fido::{SoftwareKey, SoftwareKeys};
 pub use crate::harden::harden;
 pub use crate::scan::{HostKey, scan};
 pub use crate::settings::{Settings, Shortcuts, WhileLocked};
 pub use crate::store::{
     Body, Change, Cost, Host, HostInput, HostSummary, Key, KeyInput, KeyKind, KeySummary, KeyType,
-    QuickSecret, SecretInput, Seen, Store, StoreError, Totp, TotpAlgorithm, fingerprint,
+    QuickSecret, SecretInput, SecurityKey, Seen, Store, StoreError, Totp, TotpAlgorithm,
+    fingerprint,
 };
 pub use crate::triggers::{Trigger, watch_locks};
 

@@ -39,7 +39,7 @@ RSAuth returns the next header from `Changes::finish` but only a request from `K
 | Recovery key | `recovery_key` | Never created: the owner decided against it in #14 | None |
 
 - **Creation** asks for the password, so every store starts with a way in that needs no device. Keys are added after. The password slot can be removed only while at least two keys remain, and the last way in is never removable (RSAuth refuses an empty slot set; SSHable adds the two-key rule).
-- **Hardware keys on Linux** talk CTAP2 over USB through an implementation of RSAuth's `prf::native::Authenticator` trait, using RSAuth's `enroll` (wrap, then a fresh touch that must open the slot before it is saved) and `unlock`. That implementation is [atb00ker/rsauth#55](https://github.com/atb00ker/rsauth/issues/55), blocked on real hardware; #15 builds or reuses it there rather than in SSHable, and picks one CTAP2 library for both this and the agent's FIDO2 signing (ADR-001). Phone passkeys over the hybrid transport are out of scope.
+- **Hardware keys on Linux** talk CTAP2 over USB through an implementation of RSAuth's `prf::native::Authenticator` trait, using RSAuth's `enroll` (wrap, then a fresh touch that must open the slot before it is saved) and `unlock`. That implementation is SSHable's own small CTAP2 client, shared with the agent's FIDO2 signing ([ADR-003](./003-security-key-client.md)). Phone passkeys over the hybrid transport are out of scope.
 - **Relying party id:** every security key slot uses the fixed RP id `sshable.localhost`. It passes RSAuth's check, no one can register it as a public domain, and a fixed value means a key enrolled on one machine opens the store on any other. Websites cannot ask for these credentials; only a page served on the person's own loopback under that name could, which already needs code running as the person.
 - **Slot labels are generic** (`password`, `key-1`, `key-2`) because labels sit in the plaintext header. The names the person gives their keys live in the encrypted body, keyed by slot id.
 
@@ -127,7 +127,7 @@ One JSON document with unknown fields refused:
 
 ### Negative
 
-- Hardware key unlock waits on a CTAP2 authenticator that needs real keys to verify (rsauth#55).
+- Hardware key unlock is tested against a software key only until someone tries a real one (ADR-003).
 - Changing the password leaves older copies openable with the old password until the person rotates or deletes them.
 - The Argon2id memory is capped at RSAuth's 128 MiB bound, and unlocking takes about a second by design.
 - Rollback is only caught on machines that saw the newer file.

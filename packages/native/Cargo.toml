@@ -7,10 +7,19 @@ publish.workspace = true
 license.workspace = true
 description = "Shared Rust for the SSHable desktop app: app setup, settings, control sockets, connections and the encrypted store"
 
+[features]
+# The software security key of the tests, for `apps/dap` too. Never in a build people run.
+testing = ["p256/ecdsa"]
+
 [dependencies]
+aes.workspace = true
 arboard.workspace = true
+cbc.workspace = true
+ciborium.workspace = true
 data-encoding.workspace = true
+hkdf.workspace = true
 hmac.workspace = true
+p256.workspace = true
 region.workspace = true
 rsauth.workspace = true
 rustix.workspace = true
@@ -27,5 +36,12 @@ tracing-subscriber.workspace = true
 zbus.workspace = true
 zeroize.workspace = true
 
+[dev-dependencies]
+p256 = { workspace = true, features = ["ecdsa"] }
+
 [lints]
 workspace = true
+
+[[example]]
+name = "software-key"
+required-features = ["testing"]

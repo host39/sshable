@@ -8,19 +8,23 @@ mod views;
 pub use crate::app::commands::{PICKER, handler, pick, repeat};
 pub use crate::app::views::{
     Failure, Glance, HostForm, HostView, KeyForm, KeyView, PickerHost, PickerView, Repeat, Row,
-    ScanView, SecretChange, SecretForm, SecretView, SettingsForm, Status, StoreState, TrayHost,
-    TrayView,
+    ScanView, SecretChange, SecretForm, SecretView, SecurityKeyView, SettingsForm, Status,
+    StoreState, TrayHost, TrayView,
 };
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use rsauth::vault::OsRandom;
+use rsauth::vault::prf::native;
 use zeroize::Zeroizing;
 
 use crate::clipboard::{Board, Clipboard};
 use crate::connect::{ConnectError, Connections, Login, State};
 use crate::control::ControlPath;
+use crate::fido::{FidoError, Finder, RP_ID, SecurityKeys, StoreKey, setup};
 use crate::scan::scan;
 use crate::settings::{Settings, Shortcuts, WhileLocked};
 use crate::store::{Cost, KeyInput, Seen, Store, StoreError};
@@ -59,6 +63,9 @@ pub struct App {
     /// The host and secret ids of the last quick secret picked, for the repeat shortcut. Never
     /// the value: repeat reads it from the unlocked store again.
     last: Mutex<Option<(String, String)>>,
+    security_keys: SecurityKeys,
+    /// Set to stop the security key request that runs; each request brings its own.
+    request: Mutex<Arc<AtomicBool>>,
     bind: OnceLock<Bind>,
     shortcut_note: Mutex<Option<String>>,
 }
@@ -76,8 +83,14 @@ impl App {
     }
 
     /// Loads the settings, opens the store file locked when there is one, and starts the
-    /// connections, which read sign-ins from the unlocked store. Quick secrets go to `board`.
-    pub fn new(paths: Paths, cost: Cost, board: Box<dyn Board>) -> Result<Self, Failure> {
+    /// connections, which read sign-ins from the unlocked store. Quick secrets go to `board`;
+    /// security keys come from `finder`.
+    pub fn new(
+        paths: Paths,
+        cost: Cost,
+        board: Box<dyn Board>,
+        finder: Box<dyn Finder>,
+    ) -> Result<Self, Failure> {
         let settings = Settings::load(&paths.settings)?;
         let store: Shared = Arc::new(Mutex::new(None));
         let reading = Arc::clone(&store);
@@ -94,6 +107,8 @@ impl App {
             failures: Mutex::new(HashMap::new()),
             clipboard: Clipboard::new(board),
             last: Mutex::new(None),
+            security_keys: SecurityKeys::new(finder),
+            request: Mutex::new(Arc::default()),
             bind: OnceLock::new(),
             shortcut_note: Mutex::new(None),
         };
@@ -116,32 +131,40 @@ impl App {
         let path = self.settings().store_path();
         // Views are taken under the store's lock, which is released before the connections are
         // asked: their workers read sign-ins under the same lock.
-        let (mut hosts, keys) = {
+        let mut status = {
             let store = self.store();
             let Some(opened) = store.as_ref() else {
                 return Status::missing(path, guard(&self.problem).clone());
             };
             let Ok(body) = opened.body() else {
-                return Status::locked(path);
+                return Status::locked(path, opened);
             };
-            let hosts: Vec<HostView> = body
-                .hosts
-                .iter()
-                .map(|host| HostView::new(host, false, Row::Off { failure: None }))
-                .collect();
-            (hosts, body.keys().unwrap_or_default())
+            Status {
+                store: StoreState::Unlocked,
+                hosts: body
+                    .hosts
+                    .iter()
+                    .map(|host| HostView::new(host, false, Row::Off { failure: None }))
+                    .collect(),
+                keys: body
+                    .keys()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(KeyView::from)
+                    .collect(),
+                ..Status::locked(path, opened)
+            }
         };
         let enabled = self.settings().enabled;
         let failures = guard(&self.failures).clone();
-        for host in &mut hosts {
+        for host in &mut status.hosts {
             host.enabled = enabled.contains(&host.id);
             host.row = Row::new(
                 self.connections.state(&host.id),
                 failures.get(&host.id).cloned(),
             );
         }
-        let keys = keys.into_iter().map(KeyView::from).collect();
-        Status::unlocked(path, hosts, keys)
+        status
     }
 
     /// What the tray shows: every host with its state while unlocked, and how the enabled
@@ -203,10 +226,75 @@ impl App {
         Ok(opened.unlock(password)?)
     }
 
+    /// Unlocks with a connected security key (#15), like [`App::unlock`]. Blocks until the person
+    /// touched it; the store stays free meanwhile, so the window and the lock triggers go on.
+    pub fn unlock_with_key(&self, pin: Option<&str>, anyway: bool) -> Result<(), Failure> {
+        let (_, header, seen) = {
+            let store = self.store();
+            let opened = store.as_ref().ok_or(StoreError::Locked)?;
+            if anyway {
+                opened.forget_seen()?;
+            }
+            opened.vault()?
+        };
+        let cancel = self.request();
+        let mut key = StoreKey::new(&self.security_keys, pin, &cancel);
+        let unlocked = native::unlock(&mut key, &mut OsRandom, RP_ID, &header, seen);
+        let (keys, _) = unlocked.map_err(|error| failed(key, error.into()))?;
+        let mut store = self.store();
+        if cancel.load(Ordering::Acquire) {
+            return Err(FidoError::Cancelled.into());
+        }
+        Ok(store
+            .as_mut()
+            .ok_or(StoreError::Locked)?
+            .unlock_with(keys)?)
+    }
+
+    /// Lets the one connected security key open the store, as `name`. The person touches it three
+    /// times: for the new credential, for its secret, and to prove that the secret opens the store.
+    pub fn add_security_key(&self, name: &str, pin: Option<&str>) -> Result<(), Failure> {
+        let (keys, (id, header, _), label) = {
+            let store = self.store();
+            let opened = store.as_ref().ok_or(StoreError::Locked)?;
+            let label = opened.security_key_label(name)?;
+            (opened.data_key()?, opened.vault()?, label)
+        };
+        let cancel = self.request();
+        let mut key = StoreKey::new(&self.security_keys, pin, &cancel);
+        let setup = setup(&id, &header.slots);
+        let enrolled = native::enroll(&mut key, &mut OsRandom, &keys, &setup, &label);
+        let slot = enrolled.map_err(|error| failed(key, error.into()))?;
+        let mut store = self.unlocked()?;
+        // Another store opened meanwhile has another key, which this slot does not wrap.
+        if store.vault()?.0 != id {
+            return Err(FidoError::Cancelled.into());
+        }
+        Ok(store.add_security_key(slot, name)?)
+    }
+
+    pub fn remove_security_key(&self, id: &str) -> Result<(), Failure> {
+        Ok(self.unlocked()?.remove_security_key(id)?)
+    }
+
+    /// Stops the security key request that waits for a touch.
+    pub fn cancel_request(&self) {
+        guard(&self.request).store(true, Ordering::Release);
+    }
+
+    /// Starts a security key request, stopping the one before it.
+    fn request(&self) -> Arc<AtomicBool> {
+        let fresh = Arc::new(AtomicBool::new(false));
+        let before = std::mem::replace(&mut *guard(&self.request), Arc::clone(&fresh));
+        before.store(true, Ordering::Release);
+        fresh
+    }
+
     /// Wipes the store from memory. Live connections follow `whileLocked` (#14): kept by
     /// default, since the person may be using them, or all closed. Enabled hosts stay enabled
     /// and come back after the unlock.
     pub fn lock(&self) {
+        self.cancel_request();
         if let Some(opened) = self.store().as_mut() {
             opened.lock();
         }
@@ -224,6 +312,7 @@ impl App {
     /// turned off first, since the ids belong to that store.
     pub fn open(&self, path: &Path) -> Result<(), Failure> {
         let opened = Store::open(path, Seen::new(&self.seen), self.cost)?;
+        self.cancel_request();
         let enabled = std::mem::take(&mut self.settings_mut().enabled);
         for id in &enabled {
             self.connections.disable(id);
@@ -251,6 +340,16 @@ impl App {
             .ok_or(StoreError::Locked)?
             .change_password(current, new)?;
         Ok(())
+    }
+
+    /// Leaves only security keys to open the store.
+    pub fn remove_password(&self, current: &str) -> Result<(), Failure> {
+        Ok(self.unlocked()?.remove_password(current)?)
+    }
+
+    /// Gives a store without a password one again.
+    pub fn set_password(&self, new: &str) -> Result<(), Failure> {
+        Ok(self.unlocked()?.set_password(new)?)
     }
 
     pub fn add_host(&self, form: HostForm) -> Result<String, Failure> {
@@ -603,6 +702,20 @@ fn login(store: &Mutex<Option<Store>>, id: &str) -> Result<Login, ConnectError> 
         .ok_or(ConnectError::Locked)?;
     let host = body.host(id).map_err(|_| ConnectError::Cancelled)?;
     Login::new(host, &body.keys)
+}
+
+/// Why a security key request failed: the key's own reason when it has one, else the vault's.
+fn failed(key: StoreKey<'_>, error: StoreError) -> Failure {
+    match key.error() {
+        Some(reason) => {
+            tracing::info!(reason = reason.code(), "native.fido.request.failed");
+            reason.into()
+        }
+        None if matches!(error, StoreError::WrongPassword) => {
+            Failure::message("This security key does not unlock the store.")
+        }
+        None => error.into(),
+    }
 }
 
 /// Takes a lock; a panic elsewhere leaves the data as it was, which is still usable.
