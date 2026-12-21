@@ -5,11 +5,12 @@ use std::io;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use ssh_key::HashAlg;
 use zeroize::Zeroizing;
 
-use crate::connect::{ConnectError, State};
+use crate::connect::{Ask, ConnectError, State};
 use crate::control::ControlError;
-use crate::fido::FidoError;
+use crate::fido::{FidoError, Resident};
 use crate::scan::HostKey;
 use crate::settings::{Settings, Shortcuts, WhileLocked};
 use crate::store::{
@@ -42,6 +43,42 @@ pub struct Status {
     pub password: bool,
     /// The security keys that open the store (#15), by slot.
     pub security_keys: Vec<SecurityKeyView>,
+    /// The sign-in that waits for a security key (#35). Not told while locked: it names a host.
+    pub ask: Option<AskView>,
+}
+
+/// A host that waits for its security key: a touch, or the PIN when `pin` says why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AskView {
+    pub name: String,
+    pub pin: Option<String>,
+}
+
+impl From<Ask> for AskView {
+    fn from(ask: Ask) -> Self {
+        Self {
+            name: ask.name,
+            pin: ask.pin,
+        }
+    }
+}
+
+/// An SSH key found on a security key, without its handle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FoundKey {
+    pub application: String,
+    pub user: String,
+    pub fingerprint: String,
+}
+
+impl From<&Resident> for FoundKey {
+    fn from(found: &Resident) -> Self {
+        Self {
+            application: found.application.clone(),
+            user: found.user.clone(),
+            fingerprint: found.key.fingerprint(HashAlg::Sha256).to_string(),
+        }
+    }
 }
 
 /// A security key that opens the store. Its name is encrypted, so it is missing while locked.
@@ -61,6 +98,7 @@ impl Status {
             keys: Vec::new(),
             password: false,
             security_keys: Vec::new(),
+            ask: None,
         }
     }
 
@@ -153,6 +191,9 @@ pub enum Row {
         failure: Option<String>,
     },
     Connecting,
+    /// The sign-in waits for the person to touch the security key, or for its PIN.
+    Touch,
+    Pin,
     Connected,
     Reconnecting {
         reason: Option<String>,
@@ -166,7 +207,15 @@ pub enum Row {
 }
 
 impl Row {
-    pub(crate) fn new(state: Option<State>, failure: Option<String>) -> Self {
+    /// `ask` is this host's request to the person, when it has one.
+    pub(crate) fn new(state: Option<State>, failure: Option<String>, ask: Option<&Ask>) -> Self {
+        if let Some(ask) = ask {
+            return if ask.pin.is_some() {
+                Self::Pin
+            } else {
+                Self::Touch
+            };
+        }
         match state {
             None => Self::Off { failure },
             Some(State::Connecting) => Self::Connecting,
@@ -182,6 +231,8 @@ impl Row {
         match self {
             Self::Off { .. } => "Off",
             Self::Connecting => "Connecting",
+            Self::Touch => "Touch Your Key",
+            Self::Pin => "Enter PIN",
             Self::Connected => "Connected",
             Self::Reconnecting { .. } => "Reconnecting",
             Self::Locked => "Locked",
@@ -405,6 +456,8 @@ pub struct TrayView {
     pub locked: bool,
     pub hosts: Vec<TrayHost>,
     pub glance: Glance,
+    /// Whether a sign-in waits for a security key, which the window has to show.
+    pub asks: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

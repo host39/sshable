@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks the tests' software security key against python-fido2, an independent CTAP2 client by
-Yubico: PIN protocols one and two, a new credential, its attestation and assertion signatures and
-`hmac-secret`. Run it after changing `packages/native/src/fido/software.rs`:
+Yubico: PIN protocols one and two, a new credential, its attestation and assertion signatures,
+`hmac-secret` and the listing of resident keys. Run it after changing `packages/native/src/fido/software.rs`:
 
     python3 -m venv /tmp/fido && /tmp/fido/bin/pip install fido2==2.3.0
     /tmp/fido/bin/python scripts/tests/software-key.py
@@ -14,7 +14,7 @@ from pathlib import Path
 from fido2.attestation import PackedAttestation
 from fido2.cose import CoseKey
 from fido2.ctap import CtapError
-from fido2.ctap2 import Ctap2
+from fido2.ctap2 import CredentialManagement, Ctap2
 from fido2.ctap2.pin import ClientPin
 from fido2.hid import CtapHidDevice
 from fido2.hid.base import CtapHidConnection, HidDescriptor
@@ -59,8 +59,8 @@ def check(kind, version):
         assert error.code == CtapError.ERR.PIN_INVALID
     assert pins.get_pin_retries()[0] == 7
 
-    def proof(permission, client_hash):
-        token = pins.get_pin_token(PIN, permission, RP)
+    def proof(permission, client_hash, party=RP):
+        token = pins.get_pin_token(PIN, permission, party)
         return pins.protocol.authenticate(token, client_hash)
 
     client_hash = os.urandom(32)
@@ -105,8 +105,37 @@ def check(kind, version):
     first = secret(b"\1" * 32)
     assert len(first) == 32
     assert first == secret(b"\1" * 32) != secret(b"\2" * 32)
+    if version == 2:
+        check_resident(ctap, pins, proof)
     pipe.close()
     print(f"{kind}: accepted, PIN protocol {version}")
+
+
+def check_resident(ctap, pins, proof):
+    """A resident Ed25519 key, listed as OpenSSH's `ssh-keygen -K` does."""
+    party = {"id": "ssh:", "name": "ssh"}
+    client_hash = os.urandom(32)
+    created = ctap.make_credential(
+        client_hash,
+        party,
+        {"id": b"resident", "name": "openssh"},
+        [{"type": "public-key", "alg": -8}],
+        options={"rk": True},
+        pin_uv_param=proof(ClientPin.PERMISSION.MAKE_CREDENTIAL, client_hash, "ssh:"),
+        pin_uv_protocol=2,
+    )
+    credential = created.auth_data.credential_data
+    CoseKey.parse(credential.public_key).verify(
+        created.auth_data + client_hash, created.att_stmt["sig"]
+    )
+    token = pins.get_pin_token(PIN, ClientPin.PERMISSION.CREDENTIAL_MGMT)
+    manager = CredentialManagement(ctap, pins.protocol, token)
+    result = CredentialManagement.RESULT
+    (listed,) = manager.enumerate_rps()
+    assert listed[result.RP]["id"] == "ssh:"
+    (key,) = manager.enumerate_creds(listed[result.RP_ID_HASH])
+    assert key[result.CREDENTIAL_ID]["id"] == credential.credential_id
+    assert key[result.PUBLIC_KEY] == credential.public_key
 
 
 check("new", 2)

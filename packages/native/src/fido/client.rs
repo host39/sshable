@@ -16,6 +16,15 @@ pub(super) const MAKE_CREDENTIAL: u8 = 0x01;
 pub(super) const GET_ASSERTION: u8 = 0x02;
 pub(super) const GET_INFO: u8 = 0x04;
 pub(super) const CLIENT_PIN: u8 = 0x06;
+pub(super) const MANAGE: u8 = 0x0a;
+/// [`MANAGE`] on keys from before CTAP 2.1.
+const MANAGE_PREVIEW: u8 = 0x41;
+
+/// Subcommands of [`MANAGE`].
+pub(super) const PARTIES: i64 = 2;
+pub(super) const NEXT_PARTY: i64 = 3;
+pub(super) const CREDENTIALS: i64 = 4;
+pub(super) const NEXT_CREDENTIAL: i64 = 5;
 
 /// Subcommands of [`CLIENT_PIN`].
 pub(super) const RETRIES: i64 = 1;
@@ -27,6 +36,7 @@ pub(super) const TOKEN_WITH_PERMISSIONS: i64 = 9;
 /// What a token may be used for.
 pub(super) const PERMIT_CREATE: u8 = 0x01;
 pub(super) const PERMIT_ASSERT: u8 = 0x02;
+pub(super) const PERMIT_MANAGE: u8 = 0x04;
 
 /// Authenticator data flags.
 pub(super) const VERIFIED: u8 = 0x04;
@@ -53,6 +63,34 @@ pub(crate) struct Party<'a> {
     pub algorithms: &'a [i64],
 }
 
+/// A signature to make over `hash` with one credential.
+pub(crate) struct Request<'a> {
+    pub rp_id: &'a str,
+    pub credential: &'a [u8],
+    pub hash: [u8; 32],
+    pub touch: bool,
+    pub verify: bool,
+    pub pin: Option<&'a str>,
+}
+
+/// A signature over the authenticator data (rebuilt from `flags` and `counter`) and the hash.
+pub(crate) struct Signed {
+    pub signature: Vec<u8>,
+    pub flags: u8,
+    pub counter: u32,
+}
+
+/// A resident credential.
+pub(crate) struct Listed {
+    pub rp_id: String,
+    pub user: String,
+    pub credential: Vec<u8>,
+    /// The COSE key.
+    pub public: Value,
+    /// The `credProtect` level, when the key says.
+    pub protection: Option<i64>,
+}
+
 struct Info {
     hmac_secret: bool,
     /// Whether a PIN is set; `None` when the key cannot have one.
@@ -64,6 +102,8 @@ struct Info {
     always_verifies: bool,
     protocol: Protocol,
     credential_limit: usize,
+    /// The command that lists resident credentials, when the key has one.
+    manage: Option<u8>,
 }
 
 /// How one request proves that the person was verified.
@@ -83,7 +123,9 @@ pub(super) struct Client<'a> {
 
 /// An assertion's authenticator data, split.
 struct Asserted {
-    verified: bool,
+    flags: u8,
+    counter: u32,
+    signature: Vec<u8>,
     extensions: Option<Value>,
 }
 
@@ -110,7 +152,7 @@ impl<'a> Client<'a> {
         if !self.info.always_verifies && self.holds(party.rp_id, existing, None)?.is_some() {
             return Err(FidoError::Registered);
         }
-        let proof = self.verify(pin, PERMIT_CREATE, party.rp_id)?;
+        let proof = self.verify(pin, PERMIT_CREATE, Some(party.rp_id))?;
         let hash = challenge();
         let mut request = vec![
             (1, bytes(&hash)),
@@ -178,7 +220,7 @@ impl<'a> Client<'a> {
         let ids: Vec<Vec<u8>> = wanted.iter().map(|item| item.credential.clone()).collect();
         let mut proof = None;
         if self.info.always_verifies {
-            proof = Some(self.verify(pin, PERMIT_ASSERT, rp_id)?);
+            proof = Some(self.verify(pin, PERMIT_ASSERT, Some(rp_id))?);
         }
         // Each credential has a salt of its own and one request carries one salt, so the key is
         // first asked, without a touch, which credential it holds.
@@ -190,7 +232,7 @@ impl<'a> Client<'a> {
         };
         let proof = match proof {
             Some(proof) => proof,
-            None => self.verify(pin, PERMIT_ASSERT, rp_id)?,
+            None => self.verify(pin, PERMIT_ASSERT, Some(rp_id))?,
         };
         let (shared, public) = self.agree()?;
         let salt = shared.encrypt(&item.salt, &mut OsRandom)?;
@@ -201,8 +243,9 @@ impl<'a> Client<'a> {
             (3, Value::Bytes(tag)),
             (4, shared.protocol.number().into()),
         ]);
-        let answer = self.assert(rp_id, &found, Some(input), true, Some(&proof))?;
-        if !answer.verified {
+        let hash = challenge();
+        let answer = self.assert(rp_id, &found, &hash, Some(input), true, Some(&proof))?;
+        if answer.flags & VERIFIED == 0 {
             return Err(FidoError::protocol("it did not verify the person"));
         }
         let output = answer
@@ -219,6 +262,107 @@ impl<'a> Client<'a> {
         Ok(Some((found, Zeroizing::new(output))))
     }
 
+    /// Signs `request`, or returns `None` when this key does not hold its credential. `hidden`
+    /// verifies the person before looking for it.
+    pub fn sign(
+        &mut self,
+        request: &Request<'_>,
+        hidden: bool,
+    ) -> Result<Option<Signed>, FidoError> {
+        let rp_id = request.rp_id;
+        let mut proof = None;
+        if self.info.always_verifies || hidden {
+            proof = Some(self.verify(request.pin, PERMIT_ASSERT, Some(rp_id))?);
+        }
+        let ids = [request.credential.to_vec()];
+        if self.holds(rp_id, &ids, proof.as_ref())?.is_none() {
+            return Ok(None);
+        }
+        if request.verify && proof.is_none() {
+            proof = Some(self.verify(request.pin, PERMIT_ASSERT, Some(rp_id))?);
+        }
+        let answer = self.assert(
+            rp_id,
+            request.credential,
+            &request.hash,
+            None,
+            request.touch,
+            proof.as_ref(),
+        )?;
+        Ok(Some(Signed {
+            signature: answer.signature,
+            flags: answer.flags,
+            counter: answer.counter,
+        }))
+    }
+
+    /// The resident credentials of every relying party that starts with `prefix`.
+    pub fn list(&mut self, prefix: &str, pin: Option<&str>) -> Result<Vec<Listed>, FidoError> {
+        let command = self.info.manage.ok_or(FidoError::Unlisted)?;
+        let proof = self.verify(pin, PERMIT_MANAGE, None)?;
+        let parties = self.walk(command, &proof, (PARTIES, NEXT_PARTY, 5), None)?;
+        let mut listed = Vec::new();
+        for party in parties {
+            let rp_id = at(&party, 3)
+                .and_then(|party| field(party, "id"))
+                .and_then(Value::as_text)
+                .unwrap_or_default();
+            if !rp_id.starts_with(prefix) {
+                continue;
+            }
+            let hash = Sha256::digest(rp_id.as_bytes());
+            let which = numbered(vec![(1, bytes(&hash))]);
+            let steps = (CREDENTIALS, NEXT_CREDENTIAL, 9);
+            for item in self.walk(command, &proof, steps, Some(which))? {
+                listed.push(
+                    credential(rp_id, &item)
+                        .ok_or_else(|| FidoError::protocol("a key it lists cannot be read"))?,
+                );
+            }
+        }
+        Ok(listed)
+    }
+
+    /// Every answer of a listing: `first` says at key `total` how many times to ask for `next`.
+    fn walk(
+        &mut self,
+        command: u8,
+        proof: &Proof,
+        (first, next, total): (i64, i64, i64),
+        which: Option<Value>,
+    ) -> Result<Vec<Value>, FidoError> {
+        let mut message = vec![u8::try_from(first).unwrap_or_default()];
+        let mut request = vec![(1, first.into())];
+        if let Some(which) = which {
+            message.extend(encode(&which)?);
+            request.push((2, which));
+        }
+        match proof {
+            Proof::Token { protocol, token } => {
+                request.push((3, protocol.number().into()));
+                request.push((4, Value::Bytes(protocol.authenticate(token, &message)?)));
+            }
+            // Listing takes a token, which such a key only gives for the PIN.
+            Proof::BuiltIn => return Err(FidoError::PinNeeded),
+        }
+        let answer = match self.call(command, request) {
+            Err(FidoError::Unknown) => return Ok(Vec::new()),
+            answer => answer?,
+        };
+        let count = at(&answer, total)
+            .and_then(Value::as_integer)
+            .and_then(|count| usize::try_from(count).ok())
+            .unwrap_or(1);
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let mut answers = vec![answer];
+        for _ in 1..count {
+            answers.push(self.call(command, vec![(1, next.into())])?);
+        }
+        Ok(answers)
+    }
+
     /// Which of `ids` the key holds, asked without a touch.
     fn holds(
         &mut self,
@@ -230,7 +374,7 @@ impl<'a> Client<'a> {
             if id.len() > self.info.credential_limit {
                 continue;
             }
-            match self.assert(rp_id, id, None, false, proof) {
+            match self.assert(rp_id, id, &challenge(), None, false, proof) {
                 Ok(_) => return Ok(Some(id.clone())),
                 // Keys answer a foreign credential id with either of these.
                 Err(FidoError::Unknown | FidoError::Protocol(_)) => {}
@@ -244,14 +388,14 @@ impl<'a> Client<'a> {
         &mut self,
         rp_id: &str,
         credential: &[u8],
+        hash: &[u8; 32],
         secret: Option<Value>,
         touch: bool,
         proof: Option<&Proof>,
     ) -> Result<Asserted, FidoError> {
-        let hash = challenge();
         let mut request = vec![
             (1, rp_id.into()),
-            (2, bytes(&hash)),
+            (2, bytes(hash)),
             (3, Value::Array(vec![descriptor(credential)])),
         ];
         if let Some(secret) = secret {
@@ -261,7 +405,7 @@ impl<'a> Client<'a> {
             request.push((5, named(vec![("up", false.into())])));
         }
         if let Some(proof) = proof {
-            proof.sign(&mut request, &hash, (5, 6, 7))?;
+            proof.sign(&mut request, hash, (5, 6, 7))?;
         }
         let answer = self.call(GET_ASSERTION, request)?;
         // The answer may leave the credential out when only one was allowed.
@@ -270,19 +414,20 @@ impl<'a> Client<'a> {
         {
             return Err(FidoError::protocol("it answered for another credential"));
         }
+        let signature = at(&answer, 3).and_then(Value::as_bytes);
         at(&answer, 2)
             .and_then(Value::as_bytes)
-            .and_then(|data| asserted(data, rp_id))
+            .and_then(|data| asserted(data, signature?, rp_id))
             .ok_or_else(|| FidoError::protocol("its assertion cannot be read"))
     }
 
-    /// Verifies the person for one request on `rp_id`: by fingerprint while no PIN is given, by
+    /// Verifies the person for one request, on `rp_id` when it has one: by fingerprint while no PIN is given, by
     /// PIN otherwise.
     fn verify(
         &mut self,
         pin: Option<&str>,
         permission: u8,
-        rp_id: &str,
+        rp_id: Option<&str>,
     ) -> Result<Proof, FidoError> {
         let info = &self.info;
         let Some(pin) = pin else {
@@ -296,16 +441,14 @@ impl<'a> Client<'a> {
                 return Ok(Proof::BuiltIn);
             }
             let (shared, public) = self.agree()?;
-            return self.token(
-                &shared,
-                vec![
-                    (1, shared.protocol.number().into()),
-                    (2, TOKEN_BY_BIOMETRICS.into()),
-                    (3, public),
-                    (9, permission.into()),
-                    (10, rp_id.into()),
-                ],
-            );
+            let mut request = vec![
+                (1, shared.protocol.number().into()),
+                (2, TOKEN_BY_BIOMETRICS.into()),
+                (3, public),
+                (9, permission.into()),
+            ];
+            request.extend(rp_id.map(|rp_id| (10, rp_id.into())));
+            return self.token(&shared, request);
         };
         if info.pin != Some(true) {
             return Err(FidoError::NoPin);
@@ -332,7 +475,7 @@ impl<'a> Client<'a> {
         ];
         if permissions {
             request.push((9, permission.into()));
-            request.push((10, rp_id.into()));
+            request.extend(rp_id.map(|rp_id| (10, rp_id.into())));
         }
         match self.token(&shared, request) {
             Err(FidoError::WrongPin(_)) => Err(FidoError::WrongPin(self.retries())),
@@ -417,6 +560,13 @@ impl Info {
                 .and_then(Value::as_integer)
                 .and_then(|limit| usize::try_from(limit).ok())
                 .unwrap_or(CREDENTIAL_LIMIT),
+            manage: if option("credMgmt") == Some(true) {
+                Some(MANAGE)
+            } else if option("credentialMgmtPreview") == Some(true) {
+                Some(MANAGE_PREVIEW)
+            } else {
+                None
+            },
         }
     }
 }
@@ -441,7 +591,7 @@ impl Proof {
     }
 }
 
-/// A random client data hash: no one checks the signatures of the store's credentials.
+/// A random client data hash, for requests whose signature no one checks.
 fn challenge() -> [u8; 32] {
     let mut hash = [0u8; 32];
     OsRandom.fill(&mut hash);
@@ -454,15 +604,35 @@ fn header<'d>(data: &'d [u8], rp_id: &str) -> Option<(u8, &'d [u8])> {
     (header[..32] == *Sha256::digest(rp_id.as_bytes())).then_some((header[32], rest))
 }
 
-fn asserted(data: &[u8], rp_id: &str) -> Option<Asserted> {
+/// A credential from the listing of `rp_id`.
+fn credential(rp_id: &str, item: &Value) -> Option<Listed> {
+    Some(Listed {
+        rp_id: rp_id.to_owned(),
+        user: at(item, 6)
+            .and_then(|user| field(user, "name"))
+            .and_then(Value::as_text)
+            .unwrap_or_default()
+            .to_owned(),
+        credential: field(at(item, 7)?, "id")?.as_bytes()?.clone(),
+        public: at(item, 8)?.clone(),
+        protection: at(item, 10)
+            .and_then(Value::as_integer)
+            .and_then(|level| i64::try_from(level).ok()),
+    })
+}
+
+fn asserted(data: &[u8], signature: &[u8], rp_id: &str) -> Option<Asserted> {
     let (flags, rest) = header(data, rp_id)?;
     let extensions = if flags & EXTENDED != 0 {
         Some(decode(rest).ok()?)
     } else {
         None
     };
+    let counter = data.get(HEADER - 4..HEADER)?.try_into().ok()?;
     Some(Asserted {
-        verified: flags & VERIFIED != 0,
+        flags,
+        counter: u32::from_be_bytes(counter),
+        signature: signature.to_vec(),
         extensions,
     })
 }

@@ -21,7 +21,9 @@ aes = "0.9"
 cbc = "0.2"
 ciborium = "0.2"
 hkdf = "0.13"
-p256 = { version = "0.14", default-features = false, features = ["ecdh", "std"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "std"] }
+# Only for the software security key of the tests; `ssh-key` builds it anyway.
+ed25519-dalek = { version = "3", default-features = false }
 # RSAuth's offline vault (ADR-002): no HTTP, database or async runtime without default features.
 data-encoding = "2.11"
 # TOTP codes (RFC 6238) for keyboard-interactive prompts (ADR-001).

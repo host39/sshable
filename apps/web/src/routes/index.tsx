@@ -1,5 +1,6 @@
 import "@web/assets/styles/main.css";
 import { CreateStore } from "@web/components/Store/CreateStore";
+import { HostAsk } from "@web/components/Store/HostAsk";
 import { UnlockStore } from "@web/components/Store/UnlockStore";
 import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
 import HomePage from "@web/routes/home/page";
@@ -24,13 +25,16 @@ export function AppRouter() {
     return <UnlockStore />;
   }
   return (
-    <Routes>
-      <Route path={path.home} element={<HomePage />} />
-      <Route path={path.newHost} element={<HostPage />} />
-      <Route path={path.host} element={<HostPage />} />
-      <Route path={path.keys} element={<KeysPage />} />
-      <Route path={path.settings} element={<SettingsPage />} />
-      <Route path={path.notFound} element={<NotFoundPage />} />
-    </Routes>
+    <div className="flex flex-col gap-3">
+      {status.ask && <HostAsk key={status.ask.name} ask={status.ask} />}
+      <Routes>
+        <Route path={path.home} element={<HomePage />} />
+        <Route path={path.newHost} element={<HostPage />} />
+        <Route path={path.host} element={<HostPage />} />
+        <Route path={path.keys} element={<KeysPage />} />
+        <Route path={path.settings} element={<SettingsPage />} />
+        <Route path={path.notFound} element={<NotFoundPage />} />
+      </Routes>
+    </div>
   );
 }

@@ -7,9 +7,9 @@ mod views;
 
 pub use crate::app::commands::{PICKER, handler, pick, repeat};
 pub use crate::app::views::{
-    Failure, Glance, HostForm, HostView, KeyForm, KeyView, PickerHost, PickerView, Repeat, Row,
-    ScanView, SecretChange, SecretForm, SecretView, SecurityKeyView, SettingsForm, Status,
-    StoreState, TrayHost, TrayView,
+    AskView, Failure, FoundKey, Glance, HostForm, HostView, KeyForm, KeyView, PickerHost,
+    PickerView, Repeat, Row, ScanView, SecretChange, SecretForm, SecretView, SecurityKeyView,
+    SettingsForm, Status, StoreState, TrayHost, TrayView,
 };
 
 use std::collections::HashMap;
@@ -19,12 +19,13 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rsauth::vault::OsRandom;
 use rsauth::vault::prf::native;
+use ssh_key::LineEnding;
 use zeroize::Zeroizing;
 
 use crate::clipboard::{Board, Clipboard};
 use crate::connect::{ConnectError, Connections, Login, State};
 use crate::control::ControlPath;
-use crate::fido::{FidoError, Finder, RP_ID, SecurityKeys, StoreKey, setup};
+use crate::fido::{FidoError, Finder, RP_ID, Resident, SecurityKeys, StoreKey, setup};
 use crate::scan::scan;
 use crate::settings::{Settings, Shortcuts, WhileLocked};
 use crate::store::{Cost, KeyInput, Seen, Store, StoreError};
@@ -63,7 +64,9 @@ pub struct App {
     /// The host and secret ids of the last quick secret picked, for the repeat shortcut. Never
     /// the value: repeat reads it from the unlocked store again.
     last: Mutex<Option<(String, String)>>,
-    security_keys: SecurityKeys,
+    security_keys: Arc<SecurityKeys>,
+    /// The resident SSH keys last read from a security key, to pick from (#35).
+    found: Mutex<Vec<Resident>>,
     /// Set to stop the security key request that runs; each request brings its own.
     request: Mutex<Arc<AtomicBool>>,
     bind: OnceLock<Bind>,
@@ -94,8 +97,13 @@ impl App {
         let settings = Settings::load(&paths.settings)?;
         let store: Shared = Arc::new(Mutex::new(None));
         let reading = Arc::clone(&store);
-        let connections =
-            Connections::new(&paths.runtime, paths.helper, move |id| login(&reading, id))?;
+        let security_keys = Arc::new(SecurityKeys::new(finder));
+        let connections = Connections::new(
+            &paths.runtime,
+            paths.helper,
+            Arc::clone(&security_keys),
+            move |id| login(&reading, id),
+        )?;
         let app = Self {
             settings_path: paths.settings,
             settings: Mutex::new(settings),
@@ -107,7 +115,8 @@ impl App {
             failures: Mutex::new(HashMap::new()),
             clipboard: Clipboard::new(board),
             last: Mutex::new(None),
-            security_keys: SecurityKeys::new(finder),
+            security_keys,
+            found: Mutex::default(),
             request: Mutex::new(Arc::default()),
             bind: OnceLock::new(),
             shortcut_note: Mutex::new(None),
@@ -157,13 +166,16 @@ impl App {
         };
         let enabled = self.settings().enabled;
         let failures = guard(&self.failures).clone();
+        let ask = self.connections.ask();
         for host in &mut status.hosts {
             host.enabled = enabled.contains(&host.id);
             host.row = Row::new(
                 self.connections.state(&host.id),
                 failures.get(&host.id).cloned(),
+                ask.as_ref().filter(|ask| ask.host == host.id),
             );
         }
+        status.ask = ask.map(AskView::from);
         status
     }
 
@@ -183,11 +195,13 @@ impl App {
                 .map(|body| body.hosts())
         };
         let locked = hosts.is_none();
+        let ask = self.connections.ask().filter(|_| !locked);
         let hosts = hosts
             .unwrap_or_default()
             .into_iter()
             .map(|host| {
-                let row = Row::new(self.connections.state(&host.id), None);
+                let asked = ask.as_ref().filter(|ask| ask.host == host.id);
+                let row = Row::new(self.connections.state(&host.id), None, asked);
                 TrayHost::new(host.id.clone(), host.name, enabled.contains(&host.id), &row)
             })
             .collect();
@@ -195,6 +209,7 @@ impl App {
             locked,
             hosts,
             glance: Glance::new(&states),
+            asks: ask.is_some(),
         }
     }
 
@@ -290,11 +305,46 @@ impl App {
         fresh
     }
 
+    /// Gives the PIN to the host sign-in that asks for it (#35).
+    pub fn answer_ask(&self, pin: Zeroizing<String>) {
+        self.connections.answer(pin);
+    }
+
+    /// Stops the host sign-in that waits for a security key.
+    pub fn refuse_ask(&self) {
+        self.connections.refuse();
+    }
+
+    /// Reads the resident SSH keys of the one connected security key and keeps them to pick from.
+    pub fn find_keys(&self, pin: Option<&str>) -> Result<Vec<FoundKey>, Failure> {
+        drop(self.unlocked()?);
+        let cancel = self.request();
+        let found = self.security_keys.residents(pin, &cancel)?;
+        let views = found.iter().map(FoundKey::from).collect();
+        *guard(&self.found) = found;
+        Ok(views)
+    }
+
+    /// Stores the found key with this fingerprint as `name`.
+    pub fn add_found_key(&self, name: String, fingerprint: &str) -> Result<KeyView, Failure> {
+        let private = guard(&self.found)
+            .iter()
+            .find(|found| FoundKey::from(*found).fingerprint == fingerprint)
+            .and_then(|found| found.key.to_openssh(LineEnding::LF).ok())
+            .ok_or(StoreError::NotFound)?;
+        self.add_input(&KeyInput::Import {
+            name,
+            private,
+            passphrase: None,
+        })
+    }
+
     /// Wipes the store from memory. Live connections follow `whileLocked` (#14): kept by
     /// default, since the person may be using them, or all closed. Enabled hosts stay enabled
     /// and come back after the unlock.
     pub fn lock(&self) {
         self.cancel_request();
+        guard(&self.found).clear();
         if let Some(opened) = self.store().as_mut() {
             opened.lock();
         }

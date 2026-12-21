@@ -462,3 +462,33 @@ fn locking_stops_a_waiting_security_key() {
     app.unlock(PASSWORD, false).expect("unlocked");
     assert!(app.status().security_keys.is_empty());
 }
+
+#[test]
+fn stores_an_ssh_key_found_on_a_security_key() {
+    let scratch = Scratch::new("found-keys");
+    let app = scratch.app();
+    let device = SoftwareKey::new(Some(PIN));
+    device.ssh_key("ssh:", true, false, 1);
+    device.ssh_key("ssh:work", false, true, 2);
+    scratch.2.plug(&device);
+    app.create(PASSWORD).expect("created");
+    assert_eq!(app.find_keys(None).expect_err("needs the PIN").kind, "pin");
+    let found = app.find_keys(Some(PIN)).expect("found");
+    let applications: Vec<_> = found.iter().map(|key| key.application.as_str()).collect();
+    assert_eq!(applications, ["ssh:", "ssh:work"]);
+    let key = app
+        .add_found_key("Work".to_owned(), &found[1].fingerprint)
+        .expect("added");
+    assert_eq!(
+        (key.kind, &key.fingerprint),
+        ("securityKey", &found[1].fingerprint)
+    );
+    app.lock();
+    assert!(app.find_keys(Some(PIN)).is_err());
+    app.unlock(PASSWORD, false).expect("unlocked");
+    assert!(
+        app.add_found_key("Late".to_owned(), &found[0].fingerprint)
+            .is_err(),
+        "locking forgets what was found"
+    );
+}

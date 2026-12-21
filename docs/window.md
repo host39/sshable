@@ -16,9 +16,11 @@ Until the store is unlocked every path shows the first two screens: host names a
 | --- | --- |
 | Hosts | One row per host: name, `user@address`, status and an on and off switch. The reason shows under a row that failed, reconnects or could not be turned on, with Retry on a failed one. The row menu has Edit, Test Connection and Remove (asked twice) |
 | Add Host, Edit Host | The [host fields](hosts.md). Stored secrets are never shown: the form keeps, changes or removes them. Scan Host Keys lists the offered fingerprints to compare and trust. Test Connection signs in once with the form as it is, saved or not |
-| Keys | Generate (shows the public key for `authorized_keys`), Import File, a PKCS#11 token key, Remove |
+| Keys | Generate (shows the public key for `authorized_keys`), Import File, a resident key on a [security key](security-keys.md), a PKCS#11 token key, Remove |
 | Settings | Control path, When Locked, Lock After Idle, [quick secret](quick-secrets.md) shortcuts and clipboard time, Start at Login, Keys, [Security Keys](security-keys.md), Change, Remove or Set Password, Export Store, Open Another Store |
 | Quick secret picker | A second, borderless window the pick shortcut opens ([quick secrets](quick-secrets.md)) |
+
+While a host's sign-in waits for its security key, every screen starts with that request: a touch or the PIN, and Cancel. The tray brings the window up for it.
 
 The window reads the store's state and every host's status once a second while it is open, and at once after each action.
 
@@ -44,7 +46,3 @@ While locked the menu lists no hosts. The tray reads the states once a second an
 | Never | Stored secret values (quick secrets too: the picker sends ids and Rust copies), private keys and file paths: Open Store, Export Store and Import File show the file picker from Rust, which reads and writes the files itself |
 
 Each command runs on a blocking thread, since unlocking takes about a second and a sign-in up to 45, and a security key waits for its touch. The commands are listed in `packages/native/src/app/commands.rs` and typed in `apps/web/src/api.ts`.
-
-## Not Yet
-
-- Touch Your Key for hosts that sign in with a FIDO2 key (#35).

@@ -31,6 +31,7 @@ Each reconnect reads the host from the unlocked store again, so an edited passwo
 | Reconnecting | Signing in again, or waiting 2, 4, 8 or 16 seconds after a failure; the last reason is shown |
 | Failed, retrying | Five reconnects failed: the last reason is shown and SSHable tries every 5 minutes until the host is turned off |
 | Failed | The server refused the sign-in or the host key changed. SSHable does not retry on its own, so a wrong password never locks the account; Retry, editing the host or unlocking tries again |
+| Touch Your Key, Enter PIN | The sign-in waits for the person at the host's security key |
 | Locked | The connection dropped while the store was locked (`whileLocked: keepOpen`, the owner's default in #14). It reconnects after the unlock |
 
 The socket path never changes, so a terminal's `ssh` works again as soon as the row shows Connected.
@@ -42,6 +43,7 @@ The socket path never changes, so a terminal's `ssh` works again as soon as the 
 | Password | The askpass helper, for a `password` prompt (`keyboard-interactive` or `password`) |
 | TOTP code | The askpass helper: SSHable computes the current code (RFC 6238, SHA-1, SHA-256 or SHA-512) when the server asks |
 | Key file and its passphrase | A private agent socket that serves only this host's key, decrypted in memory; `ssh` never sees the passphrase or the key |
+| FIDO2 security key | The same agent signs on the connected device, after a touch and the PIN when the key wants it ([security keys](security-keys.md)). Such a sign-in may take 110 seconds instead of 45 |
 | PKCS#11 token | `PKCS11Provider`; the PIN answers the `Enter PIN for` prompt |
 | Host keys | `KnownHostsCommand` returns the pinned keys; `known_hosts` files are never read or written |
 
@@ -60,18 +62,18 @@ The agent is a small synchronous implementation of the three agent messages a cl
 | Wrong password, wrong TOTP code | The server asked again after SSHable answered |
 | The server asked "…" | A prompt SSHable does not answer, or a secret the host does not have |
 | Refused sign-in | `Permission denied` for another reason, such as a key the server does not accept |
+| The security key did not sign | No key connected, another key, no touch, a blocked PIN or Cancel. SSHable waits for Retry |
 | Cannot be reached | Connection refused, unknown name, timeout, no route |
 
 A failed sign-in leaves the host off and no socket behind. Logs name the host by id and the failure by a short code, never the address, the prompt or `ssh`'s output.
 
 ## Not Yet
 
-- FIDO2 security keys (`sk-*`) are refused with a plain message until the agent signs on the device (#35).
 - Sleep and network changes are detected by polling; listening to logind and NetworkManager over D-Bus would add a dependency for a few seconds less.
 
 ## Live Tests
 
-`apps/dap/tests/connect.rs` signs in to a real `sshd` with the SSHable binary as the helper: password, password plus TOTP, a key with a passphrase, a SoftHSM PKCS#11 token, Test Connection, quitting and the failures above. The reconnect tests kill the master, cut `127.0.0.2:2222` off with an `iptables` rule (`sudo -n`) and drop a connection while the store is locked, and check that the socket comes back at the same path. Each test checks that a terminal `ssh` runs a command through the socket with no prompt, and that no secret appears in a file, a process argument or a child environment.
+`apps/dap/tests/connect.rs` signs in to a real `sshd` with the SSHable binary as the helper: password, password plus TOTP, a key with a passphrase, a SoftHSM PKCS#11 token, FIDO2 keys on a software security key, Test Connection, quitting and the failures above. The reconnect tests kill the master, cut `127.0.0.2:2222` off with an `iptables` rule (`sudo -n`) and drop a connection while the store is locked, and check that the socket comes back at the same path. Each test checks that a terminal `ssh` runs a command through the socket with no prompt, and that no secret appears in a file, a process argument or a child environment.
 
 ```sh
 sudo bash scripts/tests/sshd.sh   # throwaway users and an sshd on 127.0.0.1:2222

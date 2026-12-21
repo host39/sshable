@@ -30,5 +30,8 @@ zbus.workspace = true
 workspace = true
 
 [dev-dependencies]
+# The software security key; dev-dependencies never reach the built app.
+sshable-native = { workspace = true, features = ["testing"] }
+ssh-key.workspace = true
 serde_json.workspace = true
 zeroize.workspace = true

@@ -1,12 +1,13 @@
 import { api, failureText, type KeyView } from "@web/api";
 import Button from "@web/components/Button/Button";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { FindKeys } from "@web/components/Store/FindKeys";
 import path from "@web/routes/path";
 import { useStatus } from "@web/status/StatusProvider";
 import { type FC, type FormEvent, useState } from "react";
 import { Link } from "react-router-dom";
 
-type Kind = "generate" | "import" | "pkcs11";
+type Kind = "generate" | "import" | "device" | "pkcs11";
 
 const KIND_LABELS: Record<KeyView["kind"], string> = {
   file: "Key File",
@@ -107,14 +108,15 @@ const KeysPage: FC = () => {
         )}
       </ul>
 
-      <form onSubmit={add} className="panel">
+      <div className="panel">
         <h2 className="text-sm font-semibold">Add Key</h2>
-        <fieldset className="flex gap-3 text-sm">
+        <fieldset className="flex flex-wrap gap-x-3 gap-y-1 text-sm">
           <legend className="sr-only">Kind</legend>
           {(
             [
               ["generate", "Generate"],
               ["import", "Import File"],
+              ["device", "Security Key"],
               ["pkcs11", "PKCS#11 Token"],
             ] as const
           ).map(([value, label]) => (
@@ -129,74 +131,92 @@ const KeysPage: FC = () => {
             </label>
           ))}
         </fieldset>
-        <label className="field-label">
-          Name
-          <input
-            className="field"
-            value={name}
-            maxLength={64}
-            onChange={(event) => setName(event.target.value)}
-            required
-          />
-        </label>
-        {kind === "import" && (
+        <form
+          // Enter in the name field does nothing there: FindKeys adds the picked key itself.
+          onSubmit={kind === "device" ? (event) => event.preventDefault() : add}
+          className="flex flex-col gap-3"
+        >
           <label className="field-label">
-            Passphrase
+            Name
             <input
               className="field"
-              type="password"
-              autoComplete="off"
-              value={passphrase}
-              onChange={(event) => setPassphrase(event.target.value)}
+              value={name}
+              maxLength={64}
+              onChange={(event) => setName(event.target.value)}
+              required
             />
-            <span className="hint font-normal">Leave empty for a key without one.</span>
           </label>
-        )}
-        {kind === "pkcs11" && (
-          <>
+          {kind === "import" && (
             <label className="field-label">
-              Provider Library
-              <input
-                className="field"
-                value={provider}
-                spellCheck={false}
-                placeholder="/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so"
-                onChange={(event) => setProvider(event.target.value)}
-                required
-              />
-            </label>
-            <label className="field-label">
-              Public Key
-              <input
-                className="field"
-                value={publicKey}
-                spellCheck={false}
-                placeholder="ecdsa-sha2-nistp256 AAAA..."
-                onChange={(event) => setPublicKey(event.target.value)}
-                required
-              />
-            </label>
-            <label className="field-label">
-              PIN
+              Passphrase
               <input
                 className="field"
                 type="password"
                 autoComplete="off"
-                value={pin}
-                onChange={(event) => setPin(event.target.value)}
+                value={passphrase}
+                onChange={(event) => setPassphrase(event.target.value)}
               />
+              <span className="hint font-normal">Leave empty for a key without one.</span>
             </label>
-          </>
+          )}
+          {kind === "pkcs11" && (
+            <>
+              <label className="field-label">
+                Provider Library
+                <input
+                  className="field"
+                  value={provider}
+                  spellCheck={false}
+                  placeholder="/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so"
+                  onChange={(event) => setProvider(event.target.value)}
+                  required
+                />
+              </label>
+              <label className="field-label">
+                Public Key
+                <input
+                  className="field"
+                  value={publicKey}
+                  spellCheck={false}
+                  placeholder="ecdsa-sha2-nistp256 AAAA..."
+                  onChange={(event) => setPublicKey(event.target.value)}
+                  required
+                />
+              </label>
+              <label className="field-label">
+                PIN
+                <input
+                  className="field"
+                  type="password"
+                  autoComplete="off"
+                  value={pin}
+                  onChange={(event) => setPin(event.target.value)}
+                />
+              </label>
+            </>
+          )}
+          {error && (
+            <p role="alert" className="error-text">
+              {error}
+            </p>
+          )}
+          {kind !== "device" && (
+            <Button type="submit" disabled={busy}>
+              {kind === "import" ? "Choose File" : kind === "generate" ? "Generate" : "Add"}
+            </Button>
+          )}
+        </form>
+        {kind === "device" && (
+          <FindKeys
+            name={name}
+            onAdded={(key) => {
+              setAdded(key);
+              setName("");
+              refresh();
+            }}
+          />
         )}
-        {error && (
-          <p role="alert" className="error-text">
-            {error}
-          </p>
-        )}
-        <Button type="submit" disabled={busy}>
-          {kind === "import" ? "Choose File" : kind === "generate" ? "Generate" : "Add"}
-        </Button>
-      </form>
+      </div>
 
       {added && (
         <div className="panel" role="status">

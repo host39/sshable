@@ -1,10 +1,10 @@
 # Security Keys
 
-A FIDO2 security key can unlock the store beside the password (#15, [ADR-002](adr/002-encrypted-store.md), [ADR-003](adr/003-security-key-client.md)). `packages/native/src/fido/` talks to the key; `packages/native/src/store/` keeps its slot.
+A FIDO2 security key can unlock the store beside the password (#15, [ADR-002](adr/002-encrypted-store.md)) and sign in to hosts with an OpenSSH `sk-*` key (#35, [ADR-001](adr/001-connection-engine.md)). Both use SSHable's own client ([ADR-003](adr/003-security-key-client.md)). `packages/native/src/fido/` talks to the key; `packages/native/src/store/` keeps its slot.
 
-**Not tried on a physical key yet.** The tests use a software key that an independent client (python-fido2) accepts.
+**Not tried on a physical key yet.** The tests use a software key that an independent client (python-fido2) accepts, and whose SSH signatures OpenSSH's `sshd` accepts.
 
-## Use
+## Unlock the Store
 
 | Action | Where | Touches |
 | --- | --- | --- |
@@ -17,6 +17,22 @@ A FIDO2 security key can unlock the store beside the password (#15, [ADR-002](ad
 - The key must support `hmac-secret`. Adding one that does not fails with that reason.
 - Up to 10 keys. The last way in cannot be removed, and the password only goes while two keys stay.
 - A copy of the store made before a key was removed still opens with that key.
+
+## Sign In to Hosts
+
+A host whose key is an `sk-ssh-ed25519` or `sk-ecdsa-sha2-nistp256` key signs in on the device.
+
+| Step | What happens |
+| --- | --- |
+| Add the key | Keys, Import File for the `id_*_sk` file, or Security Key to read the resident keys (`ssh-keygen -O resident`) off the connected device |
+| Turn the host on | Its row says Touch Your Key and the window asks for the touch. A key made with `-O verify-required` asks for its PIN first. From the tray or after a dropped connection, the window comes up by itself |
+| Several hosts | One after the other: the next host's `ssh` starts only when the one before is done |
+| No touch | The sign-in stops with the reason and waits for Retry. It never blinks again on its own for someone who is away |
+
+- Each sign-in takes a touch, reconnects included. Terminals that use the open connection take none.
+- The PIN is asked each time and not kept. The handle stays in the store and in memory: never in a file, a process argument, an environment or a log.
+- Listing resident keys needs CTAP 2.1 or its preview, and the PIN.
+- Old U2F-only keys are not supported.
 
 ## Setup on Linux
 
@@ -33,4 +49,5 @@ The key must be a USB key, and the desktop user needs access to it. Distribution
 | Test | Covers |
 | --- | --- |
 | `cargo test -p sshable-native` | The client against the software key (both PIN protocols, wrong PIN, cancel, several keys), and the store and app on top |
+| `cargo test -p sshable-dap --test connect -- --ignored` | Sign-in to a real `sshd` with a touch, with a PIN, cancelled, and without the key ([live tests](connections.md#live-tests)) |
 | `python3 scripts/tests/software-key.py` | The software key itself, driven by python-fido2 (`pip install fido2==2.3.0`) |

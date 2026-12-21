@@ -11,10 +11,11 @@ use std::time::Duration;
 use ciborium::Value;
 use hmac::{Hmac, KeyInit, Mac};
 use p256::SecretKey;
-use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use rsauth::vault::{OsRandom, Random};
 use sha2::{Digest, Sha256};
+use signature::Signer;
+use ssh_key::PrivateKey;
 use zeroize::Zeroizing;
 
 use crate::fido::cbor::{at, bytes, decode, descriptor, encode, field, named, numbered};
@@ -22,15 +23,19 @@ use crate::fido::channel::{
     BROADCAST, CANCEL, CAPABILITY_CBOR, CBOR, ERROR, FIRST, INIT, KEEPALIVE, NEXT, START,
 };
 use crate::fido::client::{
-    ATTESTED, CLIENT_PIN, EXTENDED, GET_ASSERTION, GET_INFO, HMAC_SECRET, KEY_AGREEMENT,
-    MAKE_CREDENTIAL, PERMIT_ASSERT, PERMIT_CREATE, RETRIES, TOKEN, TOKEN_WITH_PERMISSIONS,
-    VERIFIED,
+    ATTESTED, CLIENT_PIN, CREDENTIALS, EXTENDED, GET_ASSERTION, GET_INFO, HMAC_SECRET,
+    KEY_AGREEMENT, MAKE_CREDENTIAL, MANAGE, NEXT_CREDENTIAL, NEXT_PARTY, PARTIES, PERMIT_ASSERT,
+    PERMIT_CREATE, PERMIT_MANAGE, RETRIES, TOKEN, TOKEN_WITH_PERMISSIONS, VERIFIED,
 };
 use crate::fido::error::FidoError;
 use crate::fido::pin::{Protocol, Shared, cose, secret_key};
+use crate::fido::ssh::private_key;
 use crate::fido::{Finder, REPORT, Reports};
 
 const PRESENT: u8 = 0x01;
+/// COSE algorithm numbers.
+const P256: i64 = -7;
+const ED25519: i64 = -8;
 const PIN_RETRIES: u8 = 8;
 /// Wrong PINs in a row before the key wants to be plugged in again.
 const PIN_STREAK: u8 = 3;
@@ -54,6 +59,8 @@ struct Inner {
     token: Option<Token>,
     credentials: Vec<Credential>,
     counter: u32,
+    /// What the listing that runs has left to say.
+    listing: Vec<Value>,
 }
 
 struct Token {
@@ -66,9 +73,64 @@ struct Token {
 struct Credential {
     id: Vec<u8>,
     rp_id: String,
-    key: SigningKey,
+    key: Pair,
+    user: Option<Value>,
+    resident: bool,
+    /// Hidden until the person is verified (`credProtect` level 3).
+    protected: bool,
     /// The `hmac-secret` seeds without and with user verification.
     seeds: [[u8; 32]; 2],
+}
+
+enum Pair {
+    P256(SigningKey),
+    Ed25519(ed25519_dalek::SigningKey),
+}
+
+impl Pair {
+    fn new(algorithm: i64, seed: &[u8; 32]) -> Result<Self, Refusal> {
+        if algorithm == ED25519 {
+            return Ok(Self::Ed25519(ed25519_dalek::SigningKey::from_bytes(seed)));
+        }
+        let secret = SecretKey::from_slice(seed).map_err(|_| INVALID)?;
+        Ok(Self::P256(SigningKey::from(secret)))
+    }
+
+    /// The COSE key.
+    fn public(&self) -> Value {
+        match self {
+            Self::P256(key) => {
+                let mut public = cose(&key.verifying_key().into());
+                if let Value::Map(entries) = &mut public {
+                    entries[1].1 = P256.into();
+                }
+                public
+            }
+            Self::Ed25519(key) => numbered(vec![
+                (1, 1.into()),
+                (3, ED25519.into()),
+                (-1, 6.into()),
+                (-2, bytes(key.verifying_key().as_bytes())),
+            ]),
+        }
+    }
+
+    fn algorithm(&self) -> i64 {
+        match self {
+            Self::P256(_) => P256,
+            Self::Ed25519(_) => ED25519,
+        }
+    }
+
+    fn sign(&self, message: &[u8]) -> Vec<u8> {
+        match self {
+            Self::P256(key) => {
+                let signature: Signature = key.sign(message);
+                signature.to_der().as_bytes().to_vec()
+            }
+            Self::Ed25519(key) => key.sign(message).to_bytes().to_vec(),
+        }
+    }
 }
 
 /// The keys plugged in, shared with the test that plugs them.
@@ -115,6 +177,7 @@ impl SoftwareKey {
             token: None,
             credentials: Vec::new(),
             counter: 0,
+            listing: Vec::new(),
         })))
     }
 
@@ -134,6 +197,34 @@ impl SoftwareKey {
     pub fn strict(self) -> Self {
         self.inner().always_verifies = true;
         self
+    }
+
+    /// Puts an SSH key for `application` on the key, as `ssh-keygen -t ed25519-sk` (or `ecdsa-sk`)
+    /// does, made from `seed`, and returns its handle file. A `verify` key needs the PIN each time
+    /// and hides until then.
+    pub fn ssh_key(
+        &self,
+        application: &str,
+        ed25519: bool,
+        verify: bool,
+        seed: u8,
+    ) -> Option<PrivateKey> {
+        let key = Pair::new(if ed25519 { ED25519 } else { P256 }, &[seed; 32]).ok()?;
+        let id = vec![seed; 48];
+        let public = key.public();
+        self.inner().credentials.push(Credential {
+            id: id.clone(),
+            rp_id: application.to_owned(),
+            key,
+            user: Some(named(vec![
+                ("id", bytes(&[seed])),
+                ("name", "openssh".into()),
+            ])),
+            resident: true,
+            protected: verify,
+            seeds: [[0; 32]; 2],
+        });
+        private_key(application, &public, id, if verify { 0x25 } else { 0x21 })
     }
 
     /// Whether someone is there to touch the key.
@@ -277,6 +368,7 @@ impl Inner {
             CLIENT_PIN => self.client_pin(&request),
             MAKE_CREDENTIAL => self.create(&request),
             GET_ASSERTION => self.assert(&request),
+            MANAGE if self.permissions => self.manage(&request),
             _ => Err(Refusal::Status(0x01)),
         }
     }
@@ -290,6 +382,7 @@ impl Inner {
         if self.permissions {
             options.push(("alwaysUv", self.always_verifies.into()));
             options.push(("pinUvAuthToken", true.into()));
+            options.push(("credMgmt", true.into()));
         }
         let version = if self.permissions {
             "FIDO_2_1"
@@ -444,18 +537,19 @@ impl Inner {
         }
         let hash = at(request, 1).and_then(Value::as_bytes).ok_or(INVALID)?;
         let excluded = at(request, 5).and_then(Value::as_array);
-        if excluded.is_some_and(|excluded| self.held(&rp_id, excluded).is_some()) {
+        if excluded.is_some_and(|excluded| self.held(&rp_id, excluded, true).is_some()) {
             return Err(Refusal::Status(0x19));
         }
         let algorithms = at(request, 4).and_then(Value::as_array).ok_or(INVALID)?;
-        if !algorithms
+        let algorithm = algorithms
             .iter()
-            .any(|algorithm| field(algorithm, "alg") == Some(&(-7).into()))
-        {
-            return Err(Refusal::Status(0x26));
-        }
+            .filter_map(|algorithm| field(algorithm, "alg")?.as_integer()?.try_into().ok())
+            .find(|algorithm| [P256, ED25519].contains(algorithm))
+            .ok_or(Refusal::Status(0x26))?;
+        let resident = at(request, 7).and_then(|options| field(options, "rk"));
+        let resident = resident == Some(&true.into());
         self.touch()?;
-        let secret = secret_key(&mut OsRandom);
+        let key = Pair::new(algorithm, &secret_key(&mut OsRandom).to_bytes().into())?;
         let mut id = vec![0u8; 48];
         let mut seeds = [[0u8; 32]; 2];
         OsRandom.fill(&mut id);
@@ -464,14 +558,10 @@ impl Inner {
         let wants_secret = at(request, 6)
             .and_then(|extensions| field(extensions, HMAC_SECRET))
             .is_some();
-        let mut public = cose(&secret.public_key());
-        if let Value::Map(entries) = &mut public {
-            entries[1].1 = (-7).into();
-        }
         let mut attested = vec![0u8; 16];
         attested.extend(u16::try_from(id.len()).unwrap_or(0).to_be_bytes());
         attested.extend_from_slice(&id);
-        attested.extend(encode(&public)?);
+        attested.extend(encode(&key.public())?);
         let extensions = wants_secret.then(|| named(vec![(HMAC_SECRET, true.into())]));
         let data = self.data(
             &rp_id,
@@ -480,12 +570,15 @@ impl Inner {
             Some(&attested),
             extensions.as_ref(),
         )?;
-        let key = SigningKey::from(secret);
-        let signature: Signature = key.sign(&[data.as_slice(), hash].concat());
+        let signature = key.sign(&[data.as_slice(), hash].concat());
+        let algorithm = key.algorithm();
         self.credentials.push(Credential {
             id,
             rp_id,
             key,
+            user: at(request, 3).cloned(),
+            resident,
+            protected: false,
             seeds,
         });
         Ok(numbered(vec![
@@ -494,8 +587,8 @@ impl Inner {
             (
                 3,
                 named(vec![
-                    ("alg", (-7).into()),
-                    ("sig", bytes(signature.to_der().as_bytes())),
+                    ("alg", algorithm.into()),
+                    ("sig", Value::Bytes(signature)),
                 ]),
             ),
         ]))
@@ -509,7 +602,9 @@ impl Inner {
         let verified = self.verified(request, (2, 6, 7), PERMIT_ASSERT, &rp_id)?;
         let hash = at(request, 2).and_then(Value::as_bytes).ok_or(INVALID)?;
         let allowed = at(request, 3).and_then(Value::as_array).ok_or(INVALID)?;
-        let index = self.held(&rp_id, allowed).ok_or(Refusal::Status(0x2e))?;
+        let index = self
+            .held(&rp_id, allowed, verified)
+            .ok_or(Refusal::Status(0x2e))?;
         let up = at(request, 5).and_then(|options| field(options, "up"));
         let present = up != Some(&false.into());
         let secret = at(request, 4).and_then(|extensions| field(extensions, HMAC_SECRET));
@@ -525,12 +620,70 @@ impl Inner {
         let flags = if present { PRESENT } else { 0 };
         let data = self.data(&rp_id, flags, verified, None, extensions.as_ref())?;
         let credential = &self.credentials[index];
-        let signature: Signature = credential.key.sign(&[data.as_slice(), hash].concat());
+        let signature = credential.key.sign(&[data.as_slice(), hash].concat());
         Ok(numbered(vec![
             (1, descriptor(&credential.id)),
             (2, Value::Bytes(data)),
-            (3, bytes(signature.to_der().as_bytes())),
+            (3, Value::Bytes(signature)),
         ]))
+    }
+
+    /// Lists the resident credentials: the relying parties, then each one's keys.
+    fn manage(&mut self, request: &Value) -> Result<Value, Refusal> {
+        let step = at(request, 1)
+            .and_then(Value::as_integer)
+            .and_then(|step| i64::try_from(step).ok())
+            .ok_or(INVALID)?;
+        if matches!(step, NEXT_PARTY | NEXT_CREDENTIAL) {
+            return self.listing.pop().ok_or(Refusal::Status(0x30));
+        }
+        let which = at(request, 2);
+        let mut message = vec![u8::try_from(step).map_err(|_| INVALID)?];
+        if let Some(which) = which {
+            message.extend(encode(which)?);
+        }
+        let token = self.token.as_ref().ok_or(Refusal::Status(0x36))?;
+        let protocol = self.protocol(request, 3)?;
+        let proof = Value::Bytes(protocol.authenticate(&token.secret, &message)?);
+        if token
+            .permissions
+            .is_some_and(|granted| granted & PERMIT_MANAGE == 0)
+            || at(request, 4) != Some(&proof)
+        {
+            return Err(Refusal::Status(0x33));
+        }
+        let hash = |rp_id: &str| bytes(&Sha256::digest(rp_id.as_bytes()));
+        let resident = self.credentials.iter().filter(|item| item.resident);
+        let (total, mut found) = match step {
+            PARTIES => {
+                let mut parties: Vec<&str> = resident.map(|item| item.rp_id.as_str()).collect();
+                parties.sort_unstable();
+                parties.dedup();
+                let entry = |rp_id: &&str| {
+                    vec![(3, named(vec![("id", (*rp_id).into())])), (4, hash(rp_id))]
+                };
+                (5, parties.iter().map(entry).collect::<Vec<_>>())
+            }
+            CREDENTIALS => {
+                let wanted = which.and_then(|which| at(which, 1)).ok_or(INVALID)?;
+                let entry = |item: &Credential| {
+                    vec![
+                        (6, item.user.clone().unwrap_or(Value::Null)),
+                        (7, descriptor(&item.id)),
+                        (8, item.key.public()),
+                        (10, if item.protected { 3 } else { 1 }.into()),
+                    ]
+                };
+                let of_party = resident.filter(|item| hash(&item.rp_id) == *wanted);
+                (9, of_party.map(entry).collect())
+            }
+            _ => return Err(Refusal::Status(0x3e)),
+        };
+        let count = found.len();
+        let first = found.first_mut().ok_or(Refusal::Status(0x2e))?;
+        first.push((total, u64::try_from(count).unwrap_or(0).into()));
+        self.listing = found.into_iter().rev().map(numbered).collect();
+        self.listing.pop().ok_or(INVALID)
     }
 
     /// The `hmac-secret` output: HMAC-SHA256 of the decrypted salt under the credential's seed.
@@ -554,9 +707,10 @@ impl Inner {
         )]))
     }
 
-    fn held(&self, rp_id: &str, allowed: &[Value]) -> Option<usize> {
+    fn held(&self, rp_id: &str, allowed: &[Value], verified: bool) -> Option<usize> {
         self.credentials.iter().position(|credential| {
             credential.rp_id == rp_id
+                && (verified || !credential.protected)
                 && allowed
                     .iter()
                     .any(|item| field(item, "id").and_then(Value::as_bytes) == Some(&credential.id))

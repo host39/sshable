@@ -138,3 +138,77 @@ fn a_cancelled_request_stops_waiting_for_the_touch() {
     keys.create(&party(), &[], Some(PIN), &AtomicBool::new(false))
         .expect("created");
 }
+
+/// Checks `signed` as `sshd` does: over the application's hash, the flags, the counter and the
+/// message's hash.
+fn verified_flags(key: &ssh_key::PrivateKey, signed: &[u8]) -> u8 {
+    use signature::Verifier;
+    let signature = ssh_key::Signature::try_from(signed).expect("signature");
+    key.public_key()
+        .key_data()
+        .verify(b"session", &signature)
+        .expect("sshd accepts it");
+    signed[signed.len() - 5]
+}
+
+#[test]
+fn signs_for_openssh_keys_of_both_kinds() {
+    let go = AtomicBool::new(false);
+    let device = SoftwareKey::new(Some(PIN));
+    let (keys, _) = connected(&[&SoftwareKey::new(Some(PIN)), &device]);
+    for (seed, ed25519) in [(1, true), (2, false)] {
+        let key = device.ssh_key("ssh:", ed25519, false, seed).expect("key");
+        for _ in 0..8 {
+            let signed = keys.sign(&key, b"session", None, &go).expect("a device's");
+            assert_eq!(verified_flags(&key, &signed.expect("signed")), 0x01);
+        }
+    }
+    let other = SoftwareKey::new(None).ssh_key("ssh:", true, false, 3);
+    let missing = keys.sign(&other.expect("key"), b"session", None, &go);
+    assert!(matches!(missing, Some(Err(FidoError::Unknown))));
+}
+
+#[test]
+fn a_hidden_key_signs_after_the_pin() {
+    let go = AtomicBool::new(false);
+    let device = SoftwareKey::new(Some(PIN));
+    let (keys, plugged) = connected(&[&device]);
+    let key = device.ssh_key("ssh:work", true, true, 1).expect("key");
+    let sign = |pin| keys.sign(&key, b"session", pin, &go).expect("a device's");
+    assert!(matches!(sign(None), Err(FidoError::PinNeeded)));
+    assert!(matches!(sign(Some("1111")), Err(FidoError::WrongPin(_))));
+    assert_eq!(
+        verified_flags(&key, &sign(Some(PIN)).expect("signed")),
+        0x05
+    );
+    // The PIN is never tried on a key that may be another one.
+    plugged.plug(&SoftwareKey::new(Some("9999")));
+    assert!(matches!(sign(Some(PIN)), Err(FidoError::Several)));
+}
+
+#[test]
+fn lists_the_ssh_keys_of_a_device() {
+    let go = AtomicBool::new(false);
+    let device = SoftwareKey::new(Some(PIN));
+    let (keys, _) = connected(&[&device]);
+    assert!(keys.residents(Some(PIN), &go).expect("none").is_empty());
+    let expected = [
+        device.ssh_key("ssh:", true, false, 1).expect("key"),
+        device.ssh_key("ssh:", false, false, 2).expect("key"),
+        device.ssh_key("ssh:work", true, true, 3).expect("key"),
+    ];
+    device.ssh_key("example.localhost", true, false, 4);
+    assert!(matches!(
+        keys.residents(None, &go),
+        Err(FidoError::PinNeeded)
+    ));
+    let found = keys.residents(Some(PIN), &go).expect("listed");
+    let found: Vec<_> = found.into_iter().map(|found| found.key).collect();
+    assert_eq!(found, expected);
+    let old = SoftwareKey::new(Some(PIN)).older();
+    let (keys, _) = connected(&[&old]);
+    assert!(matches!(
+        keys.residents(Some(PIN), &go),
+        Err(FidoError::Unlisted)
+    ));
+}
