@@ -6,7 +6,7 @@ Accepted
 
 ## Context
 
-Everything SSHable knows lives in one encrypted file: hosts, addresses, users, passwords, TOTP secrets, private keys and their passphrases, hardware key handles, pinned host keys and quick secrets (#26). The person can copy that file to another machine and open it there (#20). Nothing is stored in plaintext, and the store opens only with the store password (#14) or a hardware passkey (#15). The owner asked for the highest practical standard of encryption and for no recovery backdoor, and decided in #14 that there is no recovery key: several hardware keys cover a lost one.
+Everything SSHable knows lives in one encrypted file: hosts, addresses, users, passwords, TOTP secrets, private keys and their passphrases, hardware key handles, pinned host keys and quick secrets (#26). The person can copy that file to another machine and open it there (#20). Nothing is stored in plaintext, and the store opens only with the store password (#14) or a hardware passkey (#15). The owner asked for the highest practical standard of encryption and for no recovery backdoor, and first decided in #14 against a recovery key, since several hardware keys cover a lost one. An optional one, made only when the person asks, was allowed later.
 
 RSAuth's client vault (`rsauth::vault`, [RSAuth ADR-007](https://github.com/atb00ker/rsauth/blob/main/docs/adr/007-e2ee-vault.md), [ADR-012](https://github.com/atb00ker/rsauth/blob/main/docs/adr/012-vault-security-keys.md), [ADR-018](https://github.com/atb00ker/rsauth/blob/main/docs/adr/018-crypto-baseline.md)) already solves the hard parts: a random data key, slots that each wrap it, a seal over the slot list, and record encryption. It is pure Rust on RustCrypto with no IO and randomness passed in. It was built for a server that stores the header; SSHable has none.
 
@@ -36,7 +36,7 @@ RSAuth returns the next header from `Changes::finish` but only a request from `K
 | --- | --- | --- | --- |
 | Store password | `passphrase` | Argon2id output, then HKDF-SHA256 (RSAuth's derivation) | Exactly one; at least 12 characters (RSAuth's rule) |
 | Hardware passkey (FIDO2) | `security_key` | The key's `hmac-secret` output on the slot's own 32-byte salt, user verification (PIN or built-in) required | Up to 10, one per key |
-| Recovery key | `recovery_key` | Never created: the owner decided against it in #14 | None |
+| Recovery key | `recovery_key` | 32 random bytes and a checksum in RSAuth's Crockford base32, written on paper | At most one, off by default. Using it sets a new password. It never counts as the last way in |
 
 - **Creation** asks for the password, so every store starts with a way in that needs no device. Keys are added after. The password slot can be removed only while at least two keys remain, and the last way in is never removable (RSAuth refuses an empty slot set; SSHable adds the two-key rule).
 - **Hardware keys on Linux** talk CTAP2 over USB through an implementation of RSAuth's `prf::native::Authenticator` trait, using RSAuth's `enroll` (wrap, then a fresh touch that must open the slot before it is saved) and `unlock`. That implementation is SSHable's own small CTAP2 client, shared with the agent's FIDO2 signing ([ADR-003](./003-security-key-client.md)). Phone passkeys over the hybrid transport are out of scope.
@@ -152,6 +152,6 @@ One JSON document with unknown fields refused:
 ## References
 
 - [ADR-001](./001-connection-engine.md), [requirements](../product/requirements.md)
-- Issues #14 (password unlock; lock behavior and no recovery key decided), #32 (lock triggers, memory locking), #15 (hardware passkey unlock), #16 (host fields), #20 (portable store), #22 (security review), #26 (quick secrets)
+- Issues #14 (password unlock; lock behavior decided), #32 (lock triggers, memory locking), #15 (hardware passkey unlock), #16 (host fields), #20 (portable store), #22 (security review), #26 (quick secrets)
 - RSAuth [ADR-007](https://github.com/atb00ker/rsauth/blob/main/docs/adr/007-e2ee-vault.md), [ADR-012](https://github.com/atb00ker/rsauth/blob/main/docs/adr/012-vault-security-keys.md), [ADR-018](https://github.com/atb00ker/rsauth/blob/main/docs/adr/018-crypto-baseline.md); issues [#55](https://github.com/atb00ker/rsauth/issues/55) and [#118](https://github.com/atb00ker/rsauth/issues/118)
 - [RFC 9106](https://www.rfc-editor.org/rfc/rfc9106) (Argon2), [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)

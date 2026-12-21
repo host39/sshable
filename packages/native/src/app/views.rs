@@ -41,6 +41,8 @@ pub struct Status {
     pub keys: Vec<KeyView>,
     /// Whether the store opens with a password; false once only security keys are left.
     pub password: bool,
+    /// Whether a recovery key opens the store.
+    pub recovery_key: bool,
     /// The security keys that open the store (#15), by slot.
     pub security_keys: Vec<SecurityKeyView>,
     /// The sign-in that waits for a security key (#35). Not told while locked: it names a host.
@@ -97,6 +99,7 @@ impl Status {
             hosts: Vec::new(),
             keys: Vec::new(),
             password: false,
+            recovery_key: false,
             security_keys: Vec::new(),
             ask: None,
         }
@@ -107,6 +110,7 @@ impl Status {
         Self {
             store: StoreState::Locked,
             password: store.has_password(),
+            recovery_key: store.has_recovery_key(),
             security_keys: store
                 .security_keys()
                 .into_iter()

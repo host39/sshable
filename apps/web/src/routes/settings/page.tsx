@@ -3,6 +3,7 @@ import { api, failureText, type SettingsView, type WhileLocked } from "@web/api"
 import Button from "@web/components/Button/Button";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { KeyRequest } from "@web/components/Store/KeyRequest";
+import { RecoveryKey } from "@web/components/Store/RecoveryKey";
 import { log } from "@web/logging";
 import path from "@web/routes/path";
 import { useStatus } from "@web/status/StatusProvider";
@@ -47,6 +48,7 @@ const SettingsPage: FC = () => {
       </Link>
       <SecurityKeys />
       {status?.password === false ? <SetPassword /> : <ChangePassword />}
+      <RecoveryKey />
       <MoveStore />
     </section>
   );

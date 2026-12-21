@@ -33,6 +33,9 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         change_password,
         remove_password,
         set_password,
+        new_recovery_key,
+        remove_recovery_key,
+        recover,
         answer_ask,
         refuse_ask,
         find_keys,
@@ -173,6 +176,26 @@ async fn remove_security_key(handle: AppHandle, id: String) -> Result<(), Failur
 #[tauri::command]
 fn cancel_request(handle: AppHandle) {
     handle.state::<App>().cancel_request();
+}
+
+/// The new recovery key, for the person to write down: the one secret the web view is given.
+#[tauri::command]
+async fn new_recovery_key(handle: AppHandle) -> Result<String, Failure> {
+    run(handle, |app| {
+        app.new_recovery_key().map(|key| key.as_str().to_owned())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remove_recovery_key(handle: AppHandle) -> Result<(), Failure> {
+    run(handle, |app| app.remove_recovery_key()).await
+}
+
+#[tauri::command]
+async fn recover(handle: AppHandle, key: String, new: String, anyway: bool) -> Result<(), Failure> {
+    let (key, new) = (zeroize::Zeroizing::new(key), zeroize::Zeroizing::new(new));
+    resume(handle, move |app| app.recover(&key, &new, anyway)).await
 }
 
 /// The PIN for the host sign-in that waits for it (#35).
