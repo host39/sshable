@@ -1,12 +1,13 @@
 import { api, failureText, isRollback } from "@web/api";
 import Button from "@web/components/Button/Button";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { KeyRequest } from "@web/components/Store/KeyRequest";
 import { useStatus } from "@web/status/StatusProvider";
 import { type FC, type FormEvent, useState } from "react";
 
-/** The locked store: the password unlocks it. Open Anyway accepts an older copy (ADR-002). */
+/** The locked store: the password or a security key unlocks it. Open Anyway accepts an older copy (ADR-002). */
 export const UnlockStore: FC = () => {
-  const { refresh } = useStatus();
+  const { status, refresh } = useStatus();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -28,6 +29,13 @@ export const UnlockStore: FC = () => {
     }
   };
 
+  const unlockWithKey = async (pin: string | null) => {
+    // Once an older copy was refused, asking again with the key is the deliberate Open Anyway.
+    await api.unlockWithKey(pin, rollback);
+    setRollback(false);
+    await refresh();
+  };
+
   const submit = (event: FormEvent) => {
     event.preventDefault();
     unlock(false);
@@ -39,38 +47,52 @@ export const UnlockStore: FC = () => {
       <h1 id="unlock-heading" className="page-heading">
         Locked
       </h1>
-      <form onSubmit={submit} className="panel">
-        <label className="field-label">
-          Password
-          <input
-            className="field"
-            type="password"
-            autoComplete="current-password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            required
-          />
-        </label>
-        {error && (
-          <p role="alert" className="error-text">
-            {error}
-          </p>
-        )}
-        {rollback && (
-          <>
-            <p className="hint">
-              Open Anyway only if you copied an older store here on purpose. Changes made since that
-              copy are not in it.
+      {status?.password && (
+        <form onSubmit={submit} className="panel">
+          <label className="field-label">
+            Password
+            <input
+              className="field"
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              required
+            />
+          </label>
+          {error && (
+            <p role="alert" className="error-text">
+              {error}
             </p>
-            <Button variant="red" disabled={busy} onClick={() => unlock(true)}>
+          )}
+          <Button type="submit" disabled={busy}>
+            {busy ? "Unlocking" : "Unlock"}
+          </Button>
+        </form>
+      )}
+      {rollback && (
+        <div className="panel">
+          <p className="hint">
+            Open Anyway only if you copied an older store here on purpose. Changes made since that
+            copy are not in it.
+          </p>
+          {status?.password && (
+            <Button variant="red" disabled={busy || password === ""} onClick={() => unlock(true)}>
               Open Anyway
             </Button>
-          </>
-        )}
-        <Button type="submit" disabled={busy}>
-          {busy ? "Unlocking" : "Unlock"}
-        </Button>
-      </form>
+          )}
+        </div>
+      )}
+      {(status?.securityKeys.length ?? 0) > 0 && (
+        <div className="panel">
+          <KeyRequest
+            request={unlockWithKey}
+            label={rollback ? "Open Anyway with Security Key" : "Unlock with Security Key"}
+            touch="Touch your security key when it blinks."
+            onFailure={(failure) => isRollback(failure) && setRollback(true)}
+          />
+        </div>
+      )}
     </section>
   );
 };

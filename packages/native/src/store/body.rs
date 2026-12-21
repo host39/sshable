@@ -19,6 +19,18 @@ pub const MIN_SIZE: usize = 64 * 1024;
 pub struct Body {
     pub hosts: Vec<Host>,
     pub keys: Vec<Key>,
+    /// The names of the hardware keys that unlock the store (#15): slot labels are plaintext, so
+    /// names live here.
+    pub security_keys: Vec<SecurityKey>,
+}
+
+/// A hardware key that unlocks the store: its slot and the name the person gave it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Zeroize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SecurityKey {
+    /// The id of the vault slot.
+    pub id: String,
+    pub name: String,
 }
 
 impl fmt::Debug for Body {
@@ -97,6 +109,9 @@ impl Body {
                 }
             }
         }
+        for key in &self.security_keys {
+            strings.extend([&key.id, &key.name]);
+        }
         strings
             .into_iter()
             .map(|string| (string.as_ptr() as usize, string.capacity()))
@@ -134,6 +149,7 @@ mod tests {
                 host_keys: Vec::new(),
             }],
             keys: Vec::new(),
+            security_keys: Vec::new(),
         };
         let plain = body.pad().expect("padded");
         assert_eq!(plain.len(), MIN_SIZE);

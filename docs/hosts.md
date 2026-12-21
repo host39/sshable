@@ -26,7 +26,7 @@ Keys are stored once and picked by hosts, so one key serves several hosts. A key
 | --- | --- | --- |
 | OpenSSH key | The private key file as imported, and its passphrase when it has one | Importing a file: an encrypted key must open with the given passphrase; DSA is refused |
 | Generated key | A new Ed25519 key | **Generate**: the list shows its public key to copy into the server's `authorized_keys` |
-| FIDO2 security key (`sk-*`) | The handle file; the private key stays on the device | Importing the `id_*_sk` file. Signing in with it and picking a key from the connected devices need libfido2 and a real key (#35) |
+| FIDO2 security key (`sk-*`) | The handle file; the private key stays on the device | Importing the `id_*_sk` file. Signing in with it and picking a key from the connected devices come with #35 |
 | PIV or PKCS#11 token | The provider library path, the token key's public key and, optionally, its PIN | The form; `ssh` signs through `PKCS11Provider` |
 
 ## Test Connection

@@ -5,7 +5,7 @@
 mod shortcuts;
 mod tray;
 
-use sshable_native::{App, Cost, PICKER, SystemBoard};
+use sshable_native::{App, Cost, Hid, PICKER, SystemBoard};
 use tauri::{Manager, RunEvent, Window, WindowEvent};
 
 use crate::shortcuts::Action;
@@ -49,6 +49,7 @@ fn main() {
                 paths,
                 Cost::calibrated(),
                 Box::new(SystemBoard::default()),
+                Box::new(Hid::default()),
             )?);
             app.state::<App>().keys(shortcuts::bind(app.handle()));
             let handle = app.handle().clone();

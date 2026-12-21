@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sshable_native::{
-    App, Board, Body, ConnectError, Connections, ControlPath, Cost, Host, HostForm, Key, KeyKind,
-    Login, Paths, Repeat, SecretChange, SecretForm, Seen, Settings, State, Store, Target, Totp,
-    scan,
+    App, Board, Body, ConnectError, Connections, ControlPath, Cost, Hid, Host, HostForm, Key,
+    KeyKind, Login, Paths, Repeat, SecretChange, SecretForm, Seen, Settings, State, Store, Target,
+    Totp, scan,
 };
 use zeroize::Zeroizing;
 
@@ -707,6 +707,7 @@ fn quick_secrets_of_a_connected_host() {
         },
         Cost::fixed(19 * 1024, 1),
         Box::new(clip.clone()),
+        Box::new(Hid::default()),
     )
     .expect("app");
     app.create("store password").expect("created");

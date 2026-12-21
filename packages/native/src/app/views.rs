@@ -9,10 +9,12 @@ use zeroize::Zeroizing;
 
 use crate::connect::{ConnectError, State};
 use crate::control::ControlError;
+use crate::fido::FidoError;
 use crate::scan::HostKey;
 use crate::settings::{Settings, Shortcuts, WhileLocked};
 use crate::store::{
-    Change, Host, HostInput, KeyInput, KeySummary, KeyType, SecretInput, StoreError, fingerprint,
+    Change, Host, HostInput, KeyInput, KeySummary, KeyType, SecretInput, Store, StoreError,
+    fingerprint,
 };
 
 /// Whether there is a store file, and whether it is unlocked.
@@ -36,6 +38,17 @@ pub struct Status {
     /// Empty unless unlocked: names and addresses are encrypted too.
     pub hosts: Vec<HostView>,
     pub keys: Vec<KeyView>,
+    /// Whether the store opens with a password; false once only security keys are left.
+    pub password: bool,
+    /// The security keys that open the store (#15), by slot.
+    pub security_keys: Vec<SecurityKeyView>,
+}
+
+/// A security key that opens the store. Its name is encrypted, so it is missing while locked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SecurityKeyView {
+    pub id: String,
+    pub name: Option<String>,
 }
 
 impl Status {
@@ -46,27 +59,22 @@ impl Status {
             problem,
             hosts: Vec::new(),
             keys: Vec::new(),
+            password: false,
+            security_keys: Vec::new(),
         }
     }
 
-    pub(crate) fn locked(path: Option<PathBuf>) -> Self {
+    /// What `store` tells while locked: the ways in, without the names of the keys.
+    pub(crate) fn locked(path: Option<PathBuf>, store: &Store) -> Self {
         Self {
             store: StoreState::Locked,
+            password: store.has_password(),
+            security_keys: store
+                .security_keys()
+                .into_iter()
+                .map(|(id, name)| SecurityKeyView { id, name })
+                .collect(),
             ..Self::missing(path, None)
-        }
-    }
-
-    pub(crate) fn unlocked(
-        path: Option<PathBuf>,
-        hosts: Vec<HostView>,
-        keys: Vec<KeyView>,
-    ) -> Self {
-        Self {
-            store: StoreState::Unlocked,
-            path,
-            problem: None,
-            hosts,
-            keys,
         }
     }
 }
@@ -452,7 +460,8 @@ impl Glance {
     }
 }
 
-/// A failed command, for the person. `kind` is `rollback` when Open Anyway may help.
+/// A failed command, for the person. `kind` is `rollback` when Open Anyway may help and `pin`
+/// when the security key wants its PIN.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Failure {
     pub kind: &'static str,
@@ -482,6 +491,15 @@ impl From<StoreError> for Failure {
             } else {
                 "error"
             },
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<FidoError> for Failure {
+    fn from(error: FidoError) -> Self {
+        Self {
+            kind: if error.wants_pin() { "pin" } else { "error" },
             message: error.to_string(),
         }
     }

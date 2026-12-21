@@ -75,8 +75,8 @@ export const CreateStore: FC<{ problem: string | null }> = ({ problem }) => {
           />
         </label>
         <p className="hint">
-          There is no recovery: a forgotten password cannot be reset, and the store cannot be opened
-          without it.
+          There is no recovery: a forgotten password cannot be reset. Add security keys in Settings
+          to have another way in.
         </p>
         {error && (
           <p role="alert" className="error-text">

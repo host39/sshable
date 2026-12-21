@@ -1,5 +1,5 @@
 //! The encrypted store (ADR-002, #14): one file holding every host and secret, sealed with
-//! RSAuth's offline vault and opened with the store password. Hardware keys (#15) add slots later.
+//! RSAuth's offline vault and opened with the store password or a hardware key (#15).
 //!
 //! Hosts and keys (#16) change through [`Store::add_host`] and its siblings, which save at once.
 //!
@@ -15,7 +15,7 @@ mod key;
 mod pin;
 mod seen;
 
-pub use crate::store::body::Body;
+pub use crate::store::body::{Body, SecurityKey};
 pub use crate::store::cost::Cost;
 pub use crate::store::error::StoreError;
 pub use crate::store::host::{
@@ -29,10 +29,12 @@ pub use crate::store::seen::Seen;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use rsauth::vault::{
-    Header, KdfParams, Keys, OsRandom, Random, Secret, Slot, SlotKind, encoding, new_id, unlock,
+    Changes, Header, KdfParams, Keys, OsRandom, Random, Secret, Slot, SlotKind, encoding, new_id,
+    unlock,
 };
 
 use crate::store::file::{FORMAT, Lock, StoreFile, sibling, write_atomic};
@@ -45,6 +47,12 @@ const ITEM_ID_BYTES: usize = 12;
 const BODY_LABEL: &str = "sshable/store/body/v1";
 /// The generic label of the password slot: labels sit in the plaintext header.
 const PASSWORD_LABEL: &str = "password";
+/// The generic labels of hardware key slots are this and a number.
+const SECURITY_KEY_LABEL: &str = "key-";
+/// The most hardware keys one store takes (ADR-002).
+const SECURITY_KEYS: usize = 10;
+/// How many hardware keys must remain before the password can go, so one lost key locks no one out.
+const KEYS_WITHOUT_PASSWORD: usize = 2;
 const STORE_ID_BYTES: usize = 16;
 
 pub struct Store {
@@ -56,10 +64,11 @@ pub struct Store {
     _lock: Lock,
 }
 
-/// The unlocked state: the data key and the body, both wiped when dropped. Boxed, so the key
-/// sits in one heap allocation whose pages stay locked in memory with the body's.
+/// The unlocked state: the data key and the body, both wiped when dropped. Boxed, so its
+/// pages stay locked in memory with the key's and the body's.
 struct Open {
-    keys: Keys,
+    /// Shared with a hardware key's enrollment while it runs, which locking cancels.
+    keys: Arc<Keys>,
     body: Body,
     /// Dropped last, after the key and the body are wiped.
     pins: Pins,
@@ -68,7 +77,7 @@ struct Open {
 impl Open {
     fn new(keys: Keys, body: Body) -> Box<Self> {
         let mut open = Box::new(Self {
-            keys,
+            keys: Arc::new(keys),
             body,
             pins: Pins::default(),
         });
@@ -80,9 +89,9 @@ impl Open {
     /// so unlocking later could free a page both hold.
     fn pin(&mut self) {
         self.pins = Pins::default();
-        let own = (std::ptr::from_ref(self) as usize, size_of::<Self>());
         let mut ranges = self.body.regions();
-        ranges.push(own);
+        ranges.push((std::ptr::from_ref(self) as usize, size_of::<Self>()));
+        ranges.push((Arc::as_ptr(&self.keys) as usize, size_of::<Keys>()));
         self.pins = Pins::new(ranges);
     }
 }
@@ -164,10 +173,7 @@ impl Store {
             seen,
         )?;
         let elapsed = started.elapsed();
-        let body = open_body(&keys, &self.file)?;
-        self.seen.record(&self.file.store, self.file.vault.epoch)?;
-        self.open = Some(Open::new(keys, body));
-        tracing::info!(epoch = self.file.vault.epoch, "native.store.unlocked");
+        self.unlock_with(keys)?;
         if let Some(kdf) = slot.kdf
             && let Some(passes) = self.cost.raise(kdf.t, elapsed)
             && let Err(error) = self.rewrap(&slot.id, password, passes, kdf)
@@ -175,6 +181,150 @@ impl Store {
             // The store is open either way; the next fast unlock tries again.
             tracing::warn!(error = %error, "native.store.cost.raise-failed");
         }
+        Ok(())
+    }
+
+    /// Opens the body with `keys`, which a hardware key unwrapped from this store's
+    /// [`Store::vault`] (#15).
+    pub(crate) fn unlock_with(&mut self, keys: Keys) -> Result<(), StoreError> {
+        let body = open_body(&keys, &self.file)?;
+        self.seen.record(&self.file.store, self.file.vault.epoch)?;
+        self.open = Some(Open::new(keys, body));
+        tracing::info!(epoch = self.file.vault.epoch, "native.store.unlocked");
+        Ok(())
+    }
+
+    /// The store's id, its header and the newest epoch seen here: what a hardware key unlocks.
+    pub(crate) fn vault(&self) -> Result<(String, Header, Option<i64>), StoreError> {
+        Ok((
+            self.file.store.clone(),
+            self.file.vault.clone(),
+            self.seen.get(&self.file.store)?,
+        ))
+    }
+
+    /// The data key, to wrap it for a new hardware key while the store stays usable.
+    pub(crate) fn data_key(&self) -> Result<Arc<Keys>, StoreError> {
+        Ok(Arc::clone(
+            &self.open.as_ref().ok_or(StoreError::Locked)?.keys,
+        ))
+    }
+
+    /// Whether the store opens with a password.
+    pub fn has_password(&self) -> bool {
+        self.password().is_ok()
+    }
+
+    /// The hardware keys that open the store by slot id, with their names while unlocked.
+    pub fn security_keys(&self) -> Vec<(String, Option<String>)> {
+        let names = self.body().map_or(&[][..], |body| &body.security_keys);
+        let slots = self.file.vault.slots.iter();
+        let mut keys: Vec<&Slot> = slots
+            .filter(|slot| slot.kind == SlotKind::SecurityKey)
+            .collect();
+        // The vault orders slots by their random ids; the labels are numbered.
+        keys.sort_by_key(|slot| (slot.label.len(), &slot.label));
+        keys.into_iter()
+            .map(|slot| {
+                let named = names.iter().find(|key| key.id == slot.id);
+                (slot.id.clone(), named.map(|key| key.name.clone()))
+            })
+            .collect()
+    }
+
+    fn security_key_count(&self) -> usize {
+        let slots = self.file.vault.slots.iter();
+        slots
+            .filter(|slot| slot.kind == SlotKind::SecurityKey)
+            .count()
+    }
+
+    /// Checks that a hardware key called `name` can be added, and returns the free generic label
+    /// for its slot.
+    pub(crate) fn security_key_label(&self, name: &str) -> Result<String, StoreError> {
+        let taken = &self.body()?.security_keys;
+        let name = host::name(name, "The security key needs a name.")?;
+        if taken.iter().any(|key| key.name == name) {
+            return Err(StoreError::Invalid(
+                "Another security key already has this name.",
+            ));
+        }
+        if self.security_key_count() >= SECURITY_KEYS {
+            return Err(StoreError::Invalid(
+                "A store takes at most 10 security keys. Remove one first.",
+            ));
+        }
+        let slots = &self.file.vault.slots;
+        (1..=SECURITY_KEYS)
+            .map(|number| format!("{SECURITY_KEY_LABEL}{number}"))
+            .find(|label| slots.iter().all(|slot| slot.label != *label))
+            .ok_or(StoreError::Damaged)
+    }
+
+    /// Adds the hardware key slot RSAuth's `enroll` made and tried, under `name`.
+    pub(crate) fn add_security_key(&mut self, slot: Slot, name: &str) -> Result<(), StoreError> {
+        // The store may have changed while the person touched the key.
+        self.security_key_label(name)?;
+        let mut body = self.body()?.clone();
+        body.security_keys.push(SecurityKey {
+            id: slot.id.clone(),
+            name: name.trim().to_owned(),
+        });
+        self.commit(|changes| changes.insert(slot), Some(body), true)?;
+        tracing::info!(epoch = self.file.vault.epoch, "native.store.key-added");
+        Ok(())
+    }
+
+    /// Removes hardware key `id`, unless it is the last way in. The previous copy is replaced
+    /// too; copies made elsewhere keep opening with the key.
+    pub fn remove_security_key(&mut self, id: &str) -> Result<(), StoreError> {
+        let mut body = self.body()?.clone();
+        let slots = &self.file.vault.slots;
+        if !slots
+            .iter()
+            .any(|slot| slot.id == id && slot.kind == SlotKind::SecurityKey)
+        {
+            return Err(StoreError::NotFound);
+        }
+        if slots.len() == 1 {
+            return Err(StoreError::LastWay);
+        }
+        body.security_keys.retain(|key| key.id != id);
+        self.commit(|changes| changes.remove(id), Some(body), true)?;
+        tracing::info!(epoch = self.file.vault.epoch, "native.store.key-removed");
+        Ok(())
+    }
+
+    /// Removes the password, checked once more, while at least two hardware keys remain.
+    pub fn remove_password(&mut self, current: &str) -> Result<(), StoreError> {
+        let open = self.open.as_ref().ok_or(StoreError::Locked)?;
+        let slot = self.password()?;
+        open.keys.confirm(slot, &Secret::Passphrase(current))?;
+        if self.security_key_count() < KEYS_WITHOUT_PASSWORD {
+            return Err(StoreError::LastWay);
+        }
+        let id = slot.id.clone();
+        self.commit(|changes| changes.remove(id), None, true)?;
+        tracing::info!(
+            epoch = self.file.vault.epoch,
+            "native.store.password-removed"
+        );
+        Ok(())
+    }
+
+    /// Gives a store that opens only with hardware keys a password again.
+    pub fn set_password(&mut self, new: &str) -> Result<(), StoreError> {
+        if self.has_password() {
+            return Err(StoreError::Invalid(
+                "The store already has a password. Change it instead.",
+            ));
+        }
+        let open = self.open.as_ref().ok_or(StoreError::Locked)?;
+        let id = new_id(&mut OsRandom);
+        let params = self.cost.params(&mut OsRandom);
+        let slot = password_slot(&open.keys, &self.cost, &id, new, params)?;
+        self.commit(|changes| changes.insert(slot), None, true)?;
+        tracing::info!(epoch = self.file.vault.epoch, "native.store.password-set");
         Ok(())
     }
 
@@ -201,7 +351,7 @@ impl Store {
             .first()
             .cloned()
             .ok_or(StoreError::Damaged)?;
-        self.commit(slot, Some(body), false)
+        self.commit(|changes| changes.replace(slot), Some(body), false)
     }
 
     /// The hosts for the list window, in the order they were added.
@@ -274,7 +424,7 @@ impl Store {
             ..kdf
         };
         let slot = password_slot(&open.keys, &self.cost, &slot.id, new, fresh)?;
-        self.commit(slot, None, true)?;
+        self.commit(|changes| changes.replace(slot), None, true)?;
         tracing::info!(
             epoch = self.file.vault.epoch,
             "native.store.password-changed"
@@ -329,21 +479,23 @@ impl Store {
         let slot =
             open.keys
                 .passphrase_with(&mut OsRandom, id, PASSWORD_LABEL, password, raised)?;
-        self.commit(slot, None, true)?;
+        self.commit(|changes| changes.replace(slot), None, true)?;
         tracing::info!(passes, "native.store.cost.raised");
         Ok(())
     }
 
-    /// Writes the store with `slot` replaced and, when given, a new body. `slots` says the
-    /// change touched a way in, so the previous copy gets the new file instead of the old one.
-    fn commit(&mut self, slot: Slot, body: Option<Body>, slots: bool) -> Result<(), StoreError> {
+    /// Writes the store with its slots changed by `change` and, when given, a new body. `slots`
+    /// says the change touched a way in, so the previous copy gets the new file instead of the
+    /// old one.
+    fn commit(
+        &mut self,
+        change: impl FnOnce(Changes<'_>) -> Changes<'_>,
+        body: Option<Body>,
+        slots: bool,
+    ) -> Result<(), StoreError> {
         let seen = self.seen.get(&self.file.store)?;
         let open = self.open.as_mut().ok_or(StoreError::Locked)?;
-        let (_, vault) = open
-            .keys
-            .change(&self.file.vault, seen)
-            .replace(slot)
-            .finish()?;
+        let (_, vault) = change(open.keys.change(&self.file.vault, seen)).finish()?;
         let sealed = seal(
             &open.keys,
             &self.file.store,

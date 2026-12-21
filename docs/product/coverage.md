@@ -1,6 +1,6 @@
 # Requirement Coverage
 
-Maps each requirement in [requirements.md](./requirements.md) to the issue that delivers it or a decision. The workspace is in place (#13); no feature is implemented yet. Update this table when an issue closes or a requirement changes.
+Maps each requirement in [requirements.md](./requirements.md) to the issue that delivers it or a decision. Every row is implemented except macOS (#23) and signing in to hosts with FIDO2 keys (#35). Update this table when an issue closes or a requirement changes.
 
 | Requirement | Covered by |
 | --- | --- |
@@ -10,7 +10,7 @@ Maps each requirement in [requirements.md](./requirements.md) to the issue that 
 | macOS after Linux | #23 |
 | Add, edit and delete hosts with every credential | #16 |
 | Store design: one encrypted file, algorithms, unlock slots | [ADR-002](../adr/002-encrypted-store.md) (#11) |
-| Unlock only by password or hardware passkey, no backdoor | #14, #15 |
+| Unlock only by password or hardware passkey, no backdoor | #14, #15 ([security keys](../security-keys.md), not tried on a physical key yet) |
 | How the terminal reuses a connection | [ADR-001](../adr/001-connection-engine.md) (#10) |
 | Control socket path, default `~/.ssh/sockets/%C`, configurable | #12 (decided by the owner) |
 | Enabled host keeps a socket alive and reconnects on drop | #17, #18 |

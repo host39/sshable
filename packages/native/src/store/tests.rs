@@ -62,6 +62,7 @@ fn homelab() -> Body {
             host_keys: Vec::new(),
         }],
         keys: Vec::new(),
+        security_keys: Vec::new(),
     }
 }
 
