@@ -20,6 +20,10 @@ updates:
       rust-dependencies:
         patterns:
           - "*"
+    ignore:
+      # tauri-plugin-single-instance still needs zbus 5; version 6 beside it would build zbus twice.
+      - dependency-name: zbus
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
