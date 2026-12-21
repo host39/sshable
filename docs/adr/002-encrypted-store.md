@@ -28,7 +28,7 @@ What the server did, the file and SSHable do now:
 | Remembers disabled vaults' epochs | Not needed: a new store is a new file with a new store id |
 | Client memory of the highest epoch (rollback check) | SSHable keeps it per store id in `$XDG_STATE_HOME/sshable/seen.json` (not secret: ids and numbers only) and unlocks with `seen` |
 
-RSAuth returns the next header from `Changes::finish` but only a request from `Keys::rotate`; [atb00ker/rsauth#118](https://github.com/atb00ker/rsauth/issues/118) asks for the rotated header too, so offline holders do not repeat the epoch rule by hand. Until it lands, SSHable builds that header from the `Rotation` fields with the epoch plus one, and the unlock check that follows proves it.
+RSAuth returns the next header from `Changes::finish` but only a request from `Keys::rotate`; [atb00ker/rsauth#118](https://github.com/atb00ker/rsauth/issues/118) asks for the rotated header too, so offline holders do not repeat the epoch rule by hand. The pinned revision predates it, so SSHable builds that header from the `Rotation` fields with the epoch plus one, and the unlock check that follows proves it.
 
 ### Unlock Slots
 
@@ -81,7 +81,7 @@ One JSON document with unknown fields refused:
 
 - Adding a key, removing a key, renaming one and changing the password replace slots through `Changes` (epoch plus one, new seal) and rewrite the file. The body is re-encrypted with a fresh nonce on every save.
 - A password change rewraps only the password slot, as #14 asks, so it needs no key touches. An older copy of the file still opens with the old password and shows the data as it was then; SSHable replaces its own backup copy in the same save (below) and says that copies made elsewhere keep the old password.
-- **Rotate store key** is an explicit action (password plus a touch of each remaining key): a new data key and key id, every slot rewrapped, the body re-encrypted. SSHable suggests it after removing a lost key or when the person says a password leaked. Afterwards no old copy opens anything written later.
+- **Rotate store key** is an explicit action (password plus a touch of each remaining key): a new data key and key id, every slot rewrapped, the body re-encrypted. The file changes once, after the last touch. A recovery key cannot be rewrapped without typing it, so the person gets a new one. SSHable suggests it after removing a lost key or when the person says a password leaked. Afterwards no old copy opens anything written later.
 
 ### Writes Never Break the File
 

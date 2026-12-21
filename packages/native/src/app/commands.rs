@@ -8,8 +8,8 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 use crate::app::{
-    App, Failure, FoundKey, HostForm, KeyForm, KeyView, PickerView, Repeat, ScanView, SettingsForm,
-    Status,
+    App, Failure, FoundKey, HostForm, KeyForm, KeyView, PickerView, Repeat, RotationView, ScanView,
+    SettingsForm, Status,
 };
 
 /// The label of the quick secret picker window (`tauri.conf.json`).
@@ -33,6 +33,8 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         change_password,
         remove_password,
         set_password,
+        rotate_store_key,
+        rotate_security_key,
         new_recovery_key,
         remove_recovery_key,
         recover,
@@ -176,6 +178,30 @@ async fn remove_security_key(handle: AppHandle, id: String) -> Result<(), Failur
 #[tauri::command]
 fn cancel_request(handle: AppHandle) {
     handle.state::<App>().cancel_request();
+}
+
+#[tauri::command]
+async fn rotate_store_key(
+    handle: AppHandle,
+    password: Option<String>,
+) -> Result<RotationView, Failure> {
+    let password = password.map(zeroize::Zeroizing::new);
+    run(handle, move |app| {
+        app.rotate(password.as_ref().map(|password| password.as_str()))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn rotate_security_key(
+    handle: AppHandle,
+    pin: Option<String>,
+) -> Result<RotationView, Failure> {
+    let pin = pin.map(zeroize::Zeroizing::new);
+    run(handle, move |app| {
+        app.rotate_key(pin.as_ref().map(|pin| pin.as_str()))
+    })
+    .await
 }
 
 /// The new recovery key, for the person to write down: the one secret the web view is given.

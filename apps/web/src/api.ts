@@ -133,6 +133,13 @@ export function keepForm(host: HostView): HostForm {
   };
 }
 
+/** How far Rotate Store Key is: done once `left`, the security keys to touch, is empty. */
+export type RotationView = {
+  left: string[];
+  /** The new recovery key in place of the old one, to show once. */
+  recoveryKey: string | null;
+};
+
 export const api = {
   status: () => invoke<Status>("status"),
   createStore: (password: string) => invoke<void>("create_store", { password }),
@@ -143,6 +150,9 @@ export const api = {
     invoke<void>("add_security_key", { name, pin }),
   removeSecurityKey: (id: string) => invoke<void>("remove_security_key", { id }),
   cancelRequest: () => invoke<void>("cancel_request"),
+  rotateStoreKey: (password: string | null) =>
+    invoke<RotationView>("rotate_store_key", { password }),
+  rotateSecurityKey: (pin: string | null) => invoke<RotationView>("rotate_security_key", { pin }),
   newRecoveryKey: () => invoke<string>("new_recovery_key"),
   removeRecoveryKey: () => invoke<void>("remove_recovery_key"),
   recover: (key: string, next: string, anyway: boolean) =>

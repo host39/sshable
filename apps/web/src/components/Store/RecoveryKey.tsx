@@ -3,6 +3,21 @@ import Button from "@web/components/Button/Button";
 import { useStatus } from "@web/status/StatusProvider";
 import { type FC, useState } from "react";
 
+/** A new recovery key, the one time it is shown. */
+export const ShownKey: FC<{ value: string; onDone: () => void }> = ({ value, onDone }) => (
+  <div role="status" className="flex flex-col gap-2">
+    <p className="mono select-all break-words rounded-md border border-gray-300 p-2 dark:border-gray-600">
+      {value}
+    </p>
+    <p className="text-sm font-medium">
+      Write it down on paper now. SSHable does not show it again.
+    </p>
+    <Button className="self-start" onClick={onDone}>
+      I Wrote It Down
+    </Button>
+  </div>
+);
+
 /** Makes, replaces and removes the optional recovery key. The key is shown once, here. */
 export const RecoveryKey: FC = () => {
   const { status, refresh } = useStatus();
@@ -42,19 +57,7 @@ export const RecoveryKey: FC = () => {
         Opens the store when the password and security keys are lost. Anyone who has it and the
         store file can read everything.
       </p>
-      {key && (
-        <div role="status" className="flex flex-col gap-2">
-          <p className="mono select-all break-words rounded-md border border-gray-300 p-2 dark:border-gray-600">
-            {key}
-          </p>
-          <p className="text-sm font-medium">
-            Write it down on paper now. SSHable does not show it again.
-          </p>
-          <Button className="self-start" onClick={() => setKey(null)}>
-            I Wrote It Down
-          </Button>
-        </div>
-      )}
+      {key && <ShownKey value={key} onDone={() => setKey(null)} />}
       {error && (
         <p role="alert" className="error-text">
           {error}

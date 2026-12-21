@@ -664,3 +664,25 @@ fn totp_codes_match_the_rfc_vectors() {
     let six = Totp::parse(TOTP_SECRET).expect("parsed");
     assert_eq!(*six.code(59), "287082");
 }
+
+#[test]
+fn rotation_leaves_nothing_for_the_old_key() {
+    let scratch = Scratch::new("rotated");
+    let mut store = scratch.create();
+    store.save(homelab()).expect("saved");
+    let old = store.data_key().expect("open");
+    let (kid, epoch) = (store.file.vault.kid.clone(), store.file.vault.epoch);
+    let done = store.rotate(Some(PASSWORD)).expect("rotated");
+    assert!(done.left.is_empty() && done.recovery_key.is_none());
+    assert_ne!(store.file.vault.kid, kid);
+    assert_eq!(store.file.vault.epoch, epoch + 1);
+    assert!(open_body(&old, &store.file).is_err());
+    let previous = fs::read(sibling(&scratch.store(), ".previous")).expect("previous");
+    assert_eq!(previous, fs::read(scratch.store()).expect("store"));
+    store.save(homelab()).expect("saves go on");
+    drop(store);
+
+    let mut store = scratch.open();
+    store.unlock(PASSWORD).expect("the same password");
+    assert_eq!(store.body().expect("open"), &homelab());
+}

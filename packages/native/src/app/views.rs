@@ -14,8 +14,8 @@ use crate::fido::{FidoError, Resident};
 use crate::scan::HostKey;
 use crate::settings::{Settings, Shortcuts, WhileLocked};
 use crate::store::{
-    Change, Host, HostInput, KeyInput, KeySummary, KeyType, SecretInput, Store, StoreError,
-    fingerprint,
+    Change, Host, HostInput, KeyInput, KeySummary, KeyType, Rotated, SecretInput, Store,
+    StoreError, fingerprint,
 };
 
 /// Whether there is a store file, and whether it is unlocked.
@@ -88,6 +88,24 @@ impl From<&Resident> for FoundKey {
 pub struct SecurityKeyView {
     pub id: String,
     pub name: Option<String>,
+}
+
+/// How far Rotate Store Key is: done once no security key is `left` to touch.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RotationView {
+    pub left: Vec<String>,
+    /// The new recovery key in place of the old one, shown once.
+    pub recovery_key: Option<String>,
+}
+
+impl From<Rotated> for RotationView {
+    fn from(rotated: Rotated) -> Self {
+        Self {
+            left: rotated.left,
+            recovery_key: rotated.recovery_key.map(|key| key.as_str().to_owned()),
+        }
+    }
 }
 
 impl Status {

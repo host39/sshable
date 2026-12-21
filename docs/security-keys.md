@@ -11,12 +11,13 @@ A FIDO2 security key can unlock the store beside the password (#15, [ADR-002](ad
 | Unlock | Unlock with Security Key, on the locked screen | 1 |
 | Add | Settings, Security Keys: a name, then the key | 3: create the credential, read its secret, prove that it opens the slot |
 | Remove | Settings, Security Keys, asked twice | 0 |
+| Rotate the store key | Settings, Rotate Store Key: the password, then each key in turn | 1 for each key |
 | Remove the password | Settings, once two keys are added | 0 |
 
 - The key needs a PIN or a built-in fingerprint reader, because every unlock verifies the person. SSHable asks for the PIN only when the key wants it, and never stores it.
 - The key must support `hmac-secret`. Adding one that does not fails with that reason.
 - Up to 10 keys. The last way in cannot be removed, and the password only goes while two keys stay.
-- A copy of the store made before a key was removed still opens with that key.
+- A copy of the store made before a key was removed still opens with that key, and gives away the data key. After losing a key, remove it and use Rotate Store Key, so that nothing saved later opens with it.
 
 ## Sign In to Hosts
 
