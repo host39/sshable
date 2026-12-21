@@ -541,3 +541,76 @@ fn a_recovery_key_is_not_a_way_in_for_every_day() {
     app.remove_security_key(&ids[0].id).expect("one is left");
     assert!(app.remove_security_key(&ids[1].id).is_err());
 }
+
+#[test]
+fn rotation_keeps_every_way_in_and_shuts_out_old_copies() {
+    let scratch = Scratch::new("rotate");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    app.add_host(form("router")).expect("host");
+    let keys = [SoftwareKey::new(Some(PIN)), SoftwareKey::new(Some(PIN))];
+    for (key, name) in keys.iter().zip(["Desk", "Safe"]) {
+        scratch.2.unplug_all();
+        scratch.2.plug(key);
+        app.add_security_key(name, Some(PIN)).expect("added");
+    }
+    let old = app.new_recovery_key().expect("made");
+
+    assert!(app.rotate(Some("wrong password here")).is_err());
+    assert!(app.rotate(None).is_err());
+    assert!(app.rotate_key(Some(PIN)).is_err(), "not started");
+    let started = app.rotate(Some(PASSWORD)).expect("started");
+    assert_eq!(started.left, ["Desk", "Safe"]);
+    let touches = keys[1].touches();
+    let next = app.rotate_key(Some(PIN)).expect("Safe is plugged in");
+    assert_eq!(next.left, ["Desk"]);
+    assert!(next.recovery_key.is_none());
+    assert_eq!(keys[1].touches(), touches + 1);
+    assert!(app.rotate_key(Some(PIN)).is_err(), "Safe is done already");
+    // Saving a host meanwhile is fine: it is encrypted with the rest at the end.
+    app.add_host(form("switch")).expect("host");
+    scratch.2.unplug_all();
+    scratch.2.plug(&keys[0]);
+    let done = app.rotate_key(Some(PIN)).expect("done");
+    assert!(done.left.is_empty());
+    let recovery = done.recovery_key.expect("a new one");
+
+    for key in &keys {
+        app.lock();
+        scratch.2.unplug_all();
+        scratch.2.plug(key);
+        app.unlock_with_key(Some(PIN), false).expect("unlocked");
+        assert_eq!(app.status().hosts.len(), 2);
+    }
+    app.lock();
+    app.unlock(PASSWORD, false).expect("the same password");
+    let names: Vec<_> = app.status().security_keys;
+    assert!(names.iter().all(|key| key.name.is_some()));
+    app.lock();
+    assert!(app.recover(&old, PASSWORD, false).is_err());
+    app.recover(&recovery, PASSWORD, false).expect("recovered");
+}
+
+#[test]
+fn a_changed_way_in_or_a_lock_stops_a_rotation() {
+    let scratch = Scratch::new("rotate-stop");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    let key = SoftwareKey::new(Some(PIN));
+    scratch.2.plug(&key);
+    app.add_security_key("Desk", Some(PIN)).expect("added");
+    app.rotate(Some(PASSWORD)).expect("started");
+    app.lock();
+    app.unlock(PASSWORD, false).expect("unlocked");
+    assert!(app.rotate_key(Some(PIN)).is_err(), "locking wiped it");
+
+    app.rotate(Some(PASSWORD)).expect("started");
+    app.change_password(PASSWORD, "another long password")
+        .expect("changed");
+    assert!(
+        app.rotate_key(Some(PIN)).is_err(),
+        "it has the old password"
+    );
+    app.lock();
+    app.unlock("another long password", false).expect("kept");
+}

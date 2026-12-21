@@ -13,6 +13,7 @@ mod file;
 mod host;
 mod key;
 mod pin;
+mod rotate;
 mod seen;
 
 pub use crate::store::body::{Body, SecurityKey};
@@ -24,6 +25,7 @@ pub use crate::store::host::{
 };
 pub(crate) use crate::store::host::{address, normalize};
 pub use crate::store::key::{Key, KeyInput, KeyKind, KeySummary, KeyType};
+pub use crate::store::rotate::Rotated;
 pub use crate::store::seen::Seen;
 
 use std::fs;
@@ -40,6 +42,7 @@ use zeroize::Zeroizing;
 
 use crate::store::file::{FORMAT, Lock, StoreFile, sibling, write_atomic};
 use crate::store::pin::Pins;
+use crate::store::rotate::Rotation;
 
 /// Random bytes in a host, key or quick secret id.
 const ITEM_ID_BYTES: usize = 12;
@@ -73,6 +76,8 @@ struct Open {
     /// Shared with a hardware key's enrollment while it runs, which locking cancels.
     keys: Arc<Keys>,
     body: Body,
+    /// The new data key while its security keys are touched one by one (#50).
+    rotation: Option<Rotation>,
     /// Dropped last, after the key and the body are wiped.
     pins: Pins,
 }
@@ -82,6 +87,7 @@ impl Open {
         let mut open = Box::new(Self {
             keys: Arc::new(keys),
             body,
+            rotation: None,
             pins: Pins::default(),
         });
         open.pin();

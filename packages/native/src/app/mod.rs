@@ -8,8 +8,8 @@ mod views;
 pub use crate::app::commands::{PICKER, handler, pick, repeat};
 pub use crate::app::views::{
     AskView, Failure, FoundKey, Glance, HostForm, HostView, KeyForm, KeyView, PickerHost,
-    PickerView, Repeat, Row, ScanView, SecretChange, SecretForm, SecretView, SecurityKeyView,
-    SettingsForm, Status, StoreState, TrayHost, TrayView,
+    PickerView, Repeat, RotationView, Row, ScanView, SecretChange, SecretForm, SecretView,
+    SecurityKeyView, SettingsForm, Status, StoreState, TrayHost, TrayView,
 };
 
 use std::collections::HashMap;
@@ -18,7 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use rsauth::vault::OsRandom;
-use rsauth::vault::prf::native;
+use rsauth::vault::prf::native::{self, Authenticator};
+use rsauth::vault::prf::{Target, request_options, split};
 use ssh_key::LineEnding;
 use zeroize::Zeroizing;
 
@@ -281,8 +282,10 @@ impl App {
         let enrolled = native::enroll(&mut key, &mut OsRandom, &keys, &setup, &label);
         let slot = enrolled.map_err(|error| failed(key, error.into()))?;
         let mut store = self.unlocked()?;
-        // Another store opened meanwhile has another key, which this slot does not wrap.
-        if store.vault()?.0 != id {
+        // Another store, or this one rotated meanwhile, has another key, which this slot does not
+        // wrap.
+        let (now, vault, _) = store.vault()?;
+        if now != id || vault.kid != header.kid {
             return Err(FidoError::Cancelled.into());
         }
         Ok(store.add_security_key(slot, name)?)
@@ -290,6 +293,28 @@ impl App {
 
     pub fn remove_security_key(&self, id: &str) -> Result<(), Failure> {
         Ok(self.unlocked()?.remove_security_key(id)?)
+    }
+
+    /// Rotate Store Key (#50): the password first, then [`App::rotate_key`] for each security key.
+    pub fn rotate(&self, password: Option<&str>) -> Result<RotationView, Failure> {
+        Ok(self.unlocked()?.rotate(password)?.into())
+    }
+
+    /// Lets the connected security key open the store's new key. Blocks until it was touched.
+    pub fn rotate_key(&self, pin: Option<&str>) -> Result<RotationView, Failure> {
+        let left = self.unlocked()?.rotation()?;
+        let cancel = self.request();
+        let mut key = StoreKey::new(&self.security_keys, pin, &cancel);
+        let touched = Target::slots(RP_ID, &left)
+            .and_then(|targets| request_options(&mut OsRandom, RP_ID, &targets))
+            .and_then(|options| key.get(&options))
+            .and_then(|credential| split(credential)?.1.asserted());
+        let asserted = touched.map_err(|error| failed(key, error.into()))?;
+        let mut store = self.unlocked()?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(FidoError::Cancelled.into());
+        }
+        Ok(store.rotate_key(&asserted)?.into())
     }
 
     /// Stops the security key request that waits for a touch.

@@ -4,6 +4,7 @@ import Button from "@web/components/Button/Button";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { KeyRequest } from "@web/components/Store/KeyRequest";
 import { RecoveryKey } from "@web/components/Store/RecoveryKey";
+import { RotateKey } from "@web/components/Store/RotateKey";
 import { log } from "@web/logging";
 import path from "@web/routes/path";
 import { useStatus } from "@web/status/StatusProvider";
@@ -49,6 +50,7 @@ const SettingsPage: FC = () => {
       <SecurityKeys />
       {status?.password === false ? <SetPassword /> : <ChangePassword />}
       <RecoveryKey />
+      <RotateKey />
       <MoveStore />
     </section>
   );
@@ -257,7 +259,7 @@ const SecurityKeys: FC = () => {
     try {
       await api.removeSecurityKey(id);
       setNote({
-        text: "Removed. Copies of the store made before still open with it.",
+        text: "Removed. If you lost it, rotate the store key too: older copies still open with it.",
         error: false,
       });
       await refresh();
@@ -394,7 +396,7 @@ const ChangePassword: FC = () => {
       setNext("");
       setConfirm("");
       setNote({
-        text: "Changed. Copies of the store made before keep the old password.",
+        text: "Changed. If someone learned the old one, rotate the store key too: older copies keep it.",
         error: false,
       });
     } catch (failure) {
