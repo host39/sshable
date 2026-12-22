@@ -4,7 +4,7 @@ import { rowReason, StatusBadge } from "@web/components/Hosts/StatusBadge";
 import { Toggle } from "@web/components/Hosts/Toggle";
 import { hostPath } from "@web/routes/path";
 import { useStatus } from "@web/status/StatusProvider";
-import { type FC, type KeyboardEvent, useState } from "react";
+import { type FC, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 type Note = { text: string; error: boolean };
@@ -17,11 +17,22 @@ export const HostRow: FC<{ host: HostView }> = ({ host }) => {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<Note | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const items = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (menu) {
+      items.current?.querySelector("button")?.focus();
+    }
+  }, [menu]);
 
   const act = async (action: () => Promise<void>, done?: string) => {
     setBusy(true);
     setNote(null);
-    setMenu(false);
+    if (menu) {
+      trigger.current?.focus();
+      setMenu(false);
+    }
     try {
       await action();
       if (done) {
@@ -41,10 +52,24 @@ export const HostRow: FC<{ host: HostView }> = ({ host }) => {
     act(() => action.catch(() => undefined));
   };
 
-  const closeMenu = (event: KeyboardEvent) => {
+  const menuKeys = (event: KeyboardEvent) => {
+    if (!menu) {
+      return;
+    }
     if (event.key === "Escape") {
+      trigger.current?.focus();
       setMenu(false);
       setConfirming(false);
+      return;
+    }
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (step) {
+      event.preventDefault();
+      const buttons: (HTMLElement | null)[] = Array.from(
+        items.current?.querySelectorAll("button") ?? []
+      );
+      const current = buttons.indexOf(document.activeElement as HTMLElement | null);
+      buttons.at((current + step) % buttons.length)?.focus();
     }
   };
 
@@ -64,10 +89,10 @@ export const HostRow: FC<{ host: HostView }> = ({ host }) => {
             {host.port === 22 ? "" : `:${host.port}`}
           </div>
         </div>
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: Escape and leaving close the menu */}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: arrows move in the menu, Escape and leaving close it */}
         <div
           className="relative"
-          onKeyDown={closeMenu}
+          onKeyDown={menuKeys}
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) {
               setMenu(false);
@@ -76,6 +101,7 @@ export const HostRow: FC<{ host: HostView }> = ({ host }) => {
           }}
         >
           <button
+            ref={trigger}
             type="button"
             className="text-button px-3 text-lg leading-none"
             aria-label={`Actions for ${host.name}`}
@@ -90,6 +116,7 @@ export const HostRow: FC<{ host: HostView }> = ({ host }) => {
           </button>
           {menu && (
             <div
+              ref={items}
               role="menu"
               className="absolute right-0 z-10 mt-1 flex w-44 flex-col rounded-md border border-gray-200 bg-white py-1 shadow-lg dark:border-gray-700 dark:bg-gray-800"
             >

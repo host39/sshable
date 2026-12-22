@@ -15,8 +15,13 @@ const KIND_LABELS: Record<KeyView["kind"], string> = {
   pkcs11: "PKCS#11 Token",
 };
 
+type KeysPageProps = {
+  /** Set when a host form opened this page: Done goes back to the form. */
+  onDone?: () => void;
+};
+
 /** The stored keys (#16): hosts pick one each. Generate, import a file or name a token key. */
-const KeysPage: FC = () => {
+const KeysPage: FC<KeysPageProps> = ({ onDone }) => {
   const { status, refresh } = useStatus();
   const [kind, setKind] = useState<Kind>("generate");
   const [name, setName] = useState("");
@@ -27,6 +32,7 @@ const KeysPage: FC = () => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<KeyView | null>(null);
+  const [confirming, setConfirming] = useState<string | null>(null);
   const keys = status?.keys ?? [];
 
   const add = async (event: FormEvent) => {
@@ -64,6 +70,7 @@ const KeysPage: FC = () => {
   };
 
   const remove = async (id: string) => {
+    setConfirming(null);
     setError(null);
     try {
       await api.removeKey(id);
@@ -80,9 +87,15 @@ const KeysPage: FC = () => {
         <h1 id="keys-heading" className="page-heading">
           Keys
         </h1>
-        <Link to={path.home} className="text-button">
-          Done
-        </Link>
+        {onDone ? (
+          <button type="button" className="text-button" onClick={onDone}>
+            Done
+          </button>
+        ) : (
+          <Link to={path.home} className="text-button">
+            Done
+          </Link>
+        )}
       </header>
       <ul aria-label="Keys" className="host-list">
         {keys.length === 0 ? (
@@ -96,10 +109,10 @@ const KeysPage: FC = () => {
                 <button
                   type="button"
                   className="text-button"
-                  aria-label={`Remove ${key.name}`}
-                  onClick={() => remove(key.id)}
+                  aria-label={`Remove ${key.name}${confirming === key.id ? " for good" : ""}`}
+                  onClick={() => (confirming === key.id ? remove(key.id) : setConfirming(key.id))}
                 >
-                  Remove
+                  {confirming === key.id ? "Remove for Good" : "Remove"}
                 </button>
               </div>
               <span className="mono text-slate-500 dark:text-slate-400">{key.fingerprint}</span>

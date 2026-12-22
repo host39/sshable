@@ -4,6 +4,7 @@ import {
   type HostForm,
   type HostKey,
   type HostView,
+  type KeyView,
   type SecretChange,
 } from "@web/api";
 import Button from "@web/components/Button/Button";
@@ -15,6 +16,7 @@ import {
 } from "@web/components/Hosts/QuickSecrets";
 import { SecretField } from "@web/components/Hosts/SecretField";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import KeysPage from "@web/routes/keys/page";
 import path from "@web/routes/path";
 import { useStatus } from "@web/status/StatusProvider";
 import { type FC, type FormEvent, useState } from "react";
@@ -41,21 +43,29 @@ const HostPage: FC = () => {
   return <HostEditor key={id ?? "new"} host={host} />;
 };
 
+/** What Add Host starts with. */
+const BLANK = { name: "", address: "", port: 22, user: "", key: null, hostKeys: [] };
+
 const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
   const { status, refresh } = useStatus();
   const navigate = useNavigate();
-  const [name, setName] = useState(host?.name ?? "");
-  const [address, setAddress] = useState(host?.address ?? "");
-  const [port, setPort] = useState(String(host?.port ?? 22));
-  const [user, setUser] = useState(host?.user ?? "");
+  const saved: Pick<HostView, "name" | "address" | "port" | "user" | "key" | "hostKeys"> =
+    host ?? BLANK;
+  const [name, setName] = useState(saved.name);
+  const [address, setAddress] = useState(saved.address);
+  const [port, setPort] = useState(String(saved.port));
+  const [user, setUser] = useState(saved.user);
   const [password, setPassword] = useState<SecretChange>({ action: "keep" });
   const [totp, setTotp] = useState<SecretChange>({ action: "keep" });
-  const [key, setKey] = useState(host?.key ?? "");
-  const [pinned, setPinned] = useState<HostKey[]>(host?.hostKeys ?? []);
+  const [key, setKey] = useState(saved.key);
+  const [pinned, setPinned] = useState<HostKey[]>(saved.hostKeys);
   const [secrets, setSecrets] = useState<QuickSecretDraft[]>(() => secretDrafts(host));
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<Note | null>(null);
+  const [managingKeys, setManagingKeys] = useState(false);
   const keys = status?.keys ?? [];
+  // The chosen key can be removed on the Keys page.
+  const chosenKey = keys.find((item) => item.id === key)?.id ?? null;
   const title = host ? "Edit Host" : "Add Host";
 
   const form = (): HostForm => ({
@@ -65,7 +75,7 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
     user: user.trim(),
     password: settle(password),
     totp: settle(totp),
-    key: key === "" ? null : key,
+    key: chosenKey,
     secrets: secretForms(secrets),
     hostKeys: pinned.map((item) => item.key),
   });
@@ -101,6 +111,10 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
       setNote({ text: "The connection works.", error: false });
     });
 
+  // In place of the form rather than on its own route, so what was typed stays.
+  if (managingKeys) {
+    return <KeysPage onDone={() => setManagingKeys(false)} />;
+  }
   return (
     <section aria-labelledby="host-heading" className="flex flex-col gap-3">
       <PageTitle page={title} />
@@ -178,20 +192,12 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
             masked={false}
             hint="A base32 secret or an otpauth:// link."
           />
-          <label className="field-label">
-            Key
-            <select className="field" value={key} onChange={(event) => setKey(event.target.value)}>
-              <option value="">No Key</option>
-              {keys.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <Link to={path.keys} className="text-button self-start">
-            Manage Keys
-          </Link>
+          <KeyField
+            keys={keys}
+            value={chosenKey}
+            onChange={setKey}
+            onManage={() => setManagingKeys(true)}
+          />
         </div>
 
         <QuickSecrets secrets={secrets} onChange={setSecrets} />
@@ -221,6 +227,37 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
     </section>
   );
 };
+
+type KeyFieldProps = {
+  keys: KeyView[];
+  value: string | null;
+  onChange: (id: string | null) => void;
+  onManage: () => void;
+};
+
+/** The stored key the host signs in with. */
+const KeyField: FC<KeyFieldProps> = ({ keys, value, onChange, onManage }) => (
+  <>
+    <label className="field-label">
+      Key
+      <select
+        className="field"
+        value={value ?? ""}
+        onChange={(event) => onChange(event.target.value || null)}
+      >
+        <option value="">No Key</option>
+        {keys.map((item) => (
+          <option key={item.id} value={item.id}>
+            {item.name}
+          </option>
+        ))}
+      </select>
+    </label>
+    <button type="button" className="text-button self-start" onClick={onManage}>
+      Manage Keys
+    </button>
+  </>
+);
 
 type HostKeysProps = {
   address: string;

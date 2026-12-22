@@ -14,9 +14,9 @@ Until the store is unlocked every path shows the first two screens: host names a
 
 | Screen | What it does |
 | --- | --- |
-| Hosts | One row per host: name, `user@address`, status and an on and off switch. The reason shows under a row that failed, reconnects or could not be turned on, with Retry on a failed one. The row menu has Edit, Test Connection and Remove (asked twice) |
+| Hosts | One row per host: name, `user@address`, status and an on and off switch. The reason shows under a row that failed, reconnects or could not be turned on, with Retry on a failed one. The row menu has Edit, Test Connection and Remove (asked twice); the arrow keys move in it and Escape closes it |
 | Add Host, Edit Host | The [host fields](hosts.md). Stored secrets are never shown: the form keeps, changes or removes them. Scan Host Keys lists the offered fingerprints to compare and trust. Test Connection signs in once with the form as it is, saved or not |
-| Keys | Generate (shows the public key for `authorized_keys`), Import File, a resident key on a [security key](security-keys.md), a PKCS#11 token key, Remove |
+| Keys | Generate (shows the public key for `authorized_keys`), Import File, a resident key on a [security key](security-keys.md), a PKCS#11 token key, Remove (asked twice). Manage Keys in the host form opens it in place of the form, which keeps what was typed |
 | Settings | Control path, When Locked, Lock After Idle, [quick secret](quick-secrets.md) shortcuts and clipboard time, Start at Login, Keys, [Security Keys](security-keys.md), Change, Remove or Set Password, Recovery Key (shown once, when made), Rotate Store Key, Export Store, Open Another Store |
 | Quick secret picker | A second, borderless window the pick shortcut opens ([quick secrets](quick-secrets.md)) |
 
