@@ -9,6 +9,6 @@ catalog:
   markdownlint-cli: 0.50.1
   typescript: ~7.0.2
 
-# New versions wait three days before pnpm resolves them, like Dependabot's cooldown, so a
+# New versions wait seven days before pnpm resolves them, like Dependabot's cooldown, so a
 # compromised release is likely pulled before it reaches the lock file.
-minimumReleaseAge: 4320
+minimumReleaseAge: 10080

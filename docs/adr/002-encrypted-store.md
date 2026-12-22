@@ -16,7 +16,7 @@ Facts checked on 2026-12-19 against `atb00ker/rsauth` on its default branch (`cr
 
 ### Reuse the RSAuth Vault Offline
 
-SSHable takes the vault through the `rsauth` facade (a git dependency pinned to a commit, `default-features = false`, feature `vault-os`) and writes no cryptography of its own. The facade without default features brings no HTTP, database or async runtime crate, which keeps `make boundaries` and the local-only rule intact.
+SSHable takes the vault through the `rsauth` facade (a git dependency pinned to a commit, `default-features = false`, feature `vault-os`) and writes no cryptography of its own. The facade without default features brings no HTTP, database or async runtime crate, which keeps `pnpm boundaries` and the local-only rule intact.
 
 What the server did, the file and SSHable do now:
 

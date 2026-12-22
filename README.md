@@ -6,7 +6,7 @@
 
 # SSHable
 
-[![CI](https://github.com/host39/sshable/actions/workflows/ci.yml/badge.svg)](https://github.com/host39/sshable/actions/workflows/ci.yml)
+[![Code quality](https://github.com/host39/sshable/actions/workflows/code-quality.yml/badge.svg)](https://github.com/host39/sshable/actions/workflows/code-quality.yml)
 [![License](https://img.shields.io/github/license/host39/sshable)](LICENSE)
 
 </div>

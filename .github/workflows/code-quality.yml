@@ -1,4 +1,4 @@
-name: CI
+name: Code quality
 
 # Pushes to main run too: GitHub shares only the default branch's caches with other branches,
 # so without them every pull request would start with a cold Cargo cache.
@@ -16,12 +16,41 @@ permissions:
   contents: read
 
 jobs:
+  scope:
+    name: CI scope
+    runs-on: ubuntu-slim
+    timeout-minutes: 3
+    outputs:
+      rust: ${{ steps.scope.outputs.rust }}
+      web: ${{ steps.scope.outputs.web }}
+      markdown: ${{ steps.scope.outputs.markdown }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Select checks
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          bash scripts/test-ci-scope.sh
+          bash scripts/ci-scope.sh "$EVENT" "$BASE" >> "$GITHUB_OUTPUT"
+
   # Cheap checks on the smallest runner (1 vCPU, no Rust), so they fail fast.
-  web:
+  lint:
     name: Lint and web
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.web == 'true' || needs.scope.outputs.markdown == 'true') }}
     runs-on: ubuntu-slim
     timeout-minutes: 10
     steps:
+      - name: Require a successful scope check
+        if: needs.scope.result != 'success'
+        run: exit 1
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,31 +66,49 @@ jobs:
           cache: pnpm
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        env:
+          WEB: ${{ needs.scope.outputs.web }}
+        run: |
+          if [ "$WEB" = true ]; then
+            pnpm install --frozen-lockfile
+          else
+            pnpm --filter sshable install --frozen-lockfile
+          fi
 
       - name: Run Biome
+        if: needs.scope.outputs.web == 'true'
         run: pnpm biome ci .
 
       - name: Run markdownlint
+        if: needs.scope.outputs.markdown == 'true'
         run: pnpm check:markdown
 
       - name: Type check
+        if: needs.scope.outputs.web == 'true'
         run: pnpm type-check
 
       - name: Test
+        if: needs.scope.outputs.web == 'true'
         run: pnpm test
 
       - name: Build web
+        if: needs.scope.outputs.web == 'true'
         run: pnpm --filter @sshable/web build
 
   # The desktop app and its shared crate need WebKitGTK.
   rust:
     name: Rust
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.rust == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
     steps:
+      - name: Require a successful scope check
+        if: needs.scope.result != 'success'
+        run: exit 1
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,11 +119,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev openssh-client openssh-server libpam-google-authenticator softhsm2 iptables
 
+      # rustup ships with the runner, so no third-party action sets up Rust.
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-          components: clippy, rustfmt
+        run: rustup toolchain install stable --profile minimal --no-self-update --component clippy,rustfmt
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -110,7 +155,7 @@ jobs:
         run: bash scripts/lint-rust-imports.sh
 
       - name: Enforce dependency boundaries
-        run: make boundaries
+        run: pnpm boundaries
 
       - name: Run tests
         run: cargo test --workspace --locked

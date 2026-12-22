@@ -4,58 +4,46 @@ Before starting a substantial task, check the current [DotMCP development workin
 
 SSHable: a small local Linux app (macOS later) that stores homelab SSH credentials in one encrypted file and keeps an OpenSSH control socket open for each enabled host, so `ssh` in the terminal needs no password. No server, no account, no telemetry. A Tauri 2 shell around a Rsbuild/React list window, started from the RustInit template ([docs/dev.md](docs/dev.md) says what applies). Product: [requirements](docs/product/requirements.md). Roadmap: the [GitHub issues](https://github.com/host39/sshable/issues).
 
-## Commands
+## Workspace
 
-Run these yourself from the repo root to verify work. Every Rust command needs WebKitGTK ([apps/dap/README.md](apps/dap/README.md#linux-setup)).
-
-| Command | Checks |
+| Area | Local guidance |
 | --- | --- |
-| `make lint` | rustfmt, Clippy (`-D warnings`), Rust import paths, Biome, markdownlint |
-| `make type-check` | `cargo check` (all targets, all features) + `tsc` |
-| `make test` | `cargo test --workspace` + TypeScript tests |
-| `make boundaries` | Crate dependency rules in `boundaries.config.mjs` |
-| `make audit` | Dependency advisories, licenses and sources (`deny.toml`, cargo-deny) + `pnpm audit --prod` |
-| `make check` | format + lint + type-check + test + boundaries |
-| `make build` | The Linux `.deb` and AppImage |
+| Layers and dependencies | [Package map](docs/dev.md#layout), [shared template parts](docs/dev.md#shared-template) and [boundary checks](boundaries.config.mjs) |
+| Connections and store | [Connection engine](docs/adr/001-connection-engine.md), [encrypted store](docs/adr/002-encrypted-store.md) and [security key client](docs/adr/003-security-key-client.md) |
+| Desktop and web | [Desktop app](apps/dap/README.md), [shared Rust](packages/native/README.md) and [window](docs/window.md) |
+| Logs and errors | [Structured logging](.claude/rules/structured-logging.md) |
+| Web and assets | [Page titles](.claude/rules/document-titles.md), [shared styles](.claude/rules/shared-css-styles.md), [illustrations](.claude/skills/undraw-illustrations/SKILL.md) and [brand assets](.claude/skills/brand-kit/SKILL.md) |
+| Maintenance | [Version files](.claude/skills/version-bump/SKILL.md) and [dependency updates](docs/dependency-updates.md) |
 
-Run `make check` before considering work done. If a check needs something that is not installed (WebKitGTK, a desktop session), say so instead of skipping it silently. `make dev` opens a window: give it to the person rather than running it.
+The [package map](docs/dev.md#layout) describes the checkout. Read applicable [path rules](.claude/rules/) for the files you touch. The web dev server uses port 4000.
 
-## Package Map
+## Local Checks
 
-| Path | Role |
+Select checks using [DotMCP's verification guidance](https://github.com/atb00ker/dotmcp/blob/main/development/skills/run-checks/SKILL.md) and the repository's [CI path selection](scripts/ci-scope.sh). Run commands from the workspace root. Every Rust command needs WebKitGTK ([setup](apps/dap/README.md#linux-setup)). If something a check needs is not installed (WebKitGTK, a desktop session), say so instead of skipping it silently.
+
+| Change | Commands |
 | --- | --- |
-| `apps/dap` | Tauri 2 shell for Linux: window, plugins, configuration tests |
-| `apps/web` | Rsbuild + React Router UI shown in the shell |
-| `packages/native` | Shared Rust for the app: setup now, the store, connections and settings as they arrive |
+| Markdown, rules or skills | `pnpm check:markdown` and `pnpm exec markdownlint ".claude/**/*.md"` for hidden instructions. Verify changed links and examples. |
+| Rust | `mkdir -p apps/web/dist`, then `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `bash scripts/lint-rust-imports.sh`, `cargo test --workspace`, `pnpm boundaries` |
+| Web | `pnpm check:all`, `pnpm type-check`, `pnpm test`, `pnpm --filter @sshable/web build` |
+| Connections against a real `sshd` | `sudo bash scripts/tests/sshd.sh` on a disposable machine, then `cargo test -p sshable-dap --test connect -- --ignored` |
+| Integrated workspace or dependency changes | `make check` formats files, runs lint, type checks, tests and boundaries. After a dependency change, `make audit` checks advisories, licenses and sources against [`deny.toml`](deny.toml); the Security workflow runs it too. |
 
-## Non-Negotiables
+Use `make help` to discover all targets. Consult [platform scope](https://github.com/atb00ker/dotmcp/blob/main/development/rules/PLATFORMS.md) before starting platform work.
 
-- Local only: no server, account, sync or telemetry, and no network traffic except SSH to the person's own hosts. No HTTP clients, servers or databases in the crates (`make boundaries`), no remote origins in the Content Security Policy (`apps/dap/tests/config.rs`), no web fonts or CDNs.
+After a Biome upgrade, run `pnpm biome migrate --write` if fields are deprecated. Keep the local schema path in `biome.json`.
+
+## SSHable Rules
+
+- Local only: no server, account, sync or telemetry, and no network traffic except SSH to the person's own hosts. No HTTP clients, servers or databases in the crates (`pnpm boundaries`), no remote origins in the Content Security Policy (`apps/dap/tests/config.rs`), no web fonts or CDNs.
 - Secrets (passwords, TOTP secrets, keys, passphrases, quick secrets) live only in the encrypted store and in memory while unlocked. Never in logs, process arguments, child environments, temporary files or plain files (`structured-logging`).
-- `apps/` holds only runnable apps; shared code lives in `packages/`, and packages never depend on apps (`make boundaries`). Tauri apps keep their files at the folder root: no `src-tauri`.
+- `apps/` holds only runnable apps; shared code lives in `packages/`, and packages never depend on apps (`pnpm boundaries`). Tauri apps keep their files at the folder root: no `src-tauri`.
 - Log with `tracing` macros and dotted keys; no `println!` / `eprintln!` / `dbg!` (Clippy denies them) and no `console.*` outside `apps/web/src/logging.ts` (Biome denies it).
 - TypeScript uses alias imports only (no `./` or `../`); Rust uses `crate::` paths (no `super::` outside test modules).
 - No backward compatibility before `1.0.0` ([DotMCP compatibility](https://github.com/atb00ker/dotmcp/blob/main/development/rules/COMPATIBILITY.md)): no shims, fallbacks or old store format readers.
 - Versions stay where they are until the owner asks for a new one (`version-bump` skill). Releases are GitHub Actions builds attached to GitHub releases, with no signing.
 
-## Claude Code
+## Local Safeguards
 
-| Kind | Location |
-| --- | --- |
-| Rules | `.claude/rules/*.md`, loaded by path |
-| Skills | [Local skills](.claude/skills/): brand kit, unDraw illustrations, version bump |
-| Permissions | `.claude/settings.json`: checks pre-allowed; installs, updates and `make dev` ask first |
-
-Keep the [pre-push guard](.husky/pre-push) enabled. Follow [DotMCP shipping and branch cleanup](https://github.com/atb00ker/dotmcp/blob/main/development/skills/ship-change/SKILL.md).
-
-## Project Rules
-
-| Rule | Topic |
-| --- | --- |
-| `import-paths` | TypeScript alias imports; no `./` or `../` |
-| `rust-imports` | `crate::` paths; no `super::` outside test modules |
-| `structured-logging` | Dotted keys for tracing logs; never log secrets or host details |
-| `markdown-title-case` | Title case for Markdown headings |
-| `markdown-tables` | Compact Markdown tables: `\| --- \|` separators, no column padding |
-| `document-titles` | `SSHable \| <Action>` via `PageTitle` |
-| `shared-css-styles` | Shared Tailwind classes in `main.css`, not TS exports |
+- [Claude permissions](.claude/settings.json) govern local commands. `make dev` opens a window: give it to the person rather than running it. `sshd.sh` adds users and a PAM service, so run it only on a disposable machine.
+- Husky runs [staged checks](.husky/pre-commit) and the [push guard](.husky/pre-push). Refresh the cached default after a branch change with `git remote set-head origin --auto`. The [local deletion helper](scripts/delete-merged-branch) requires verified ancestry. Follow [DotMCP shipping](https://github.com/atb00ker/dotmcp/blob/main/development/skills/ship-change/SKILL.md) for rebased changes.
