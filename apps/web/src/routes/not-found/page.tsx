@@ -19,7 +19,7 @@ const NotFoundPage: FC = () => {
       />
       <p className="text-sm font-medium uppercase tracking-[0.2em] text-slate-400">404</p>
       <h1 className="mt-2 text-2xl font-semibold tracking-tight">Page Not Found</h1>
-      <p className="mt-3 text-sm text-slate-600 sm:text-base">
+      <p className="mt-3 text-sm text-slate-600 dark:text-slate-400 sm:text-base">
         The page you are looking for does not exist or may have been moved.
       </p>
       <div className="mt-6 flex justify-center">

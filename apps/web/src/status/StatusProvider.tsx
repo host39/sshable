@@ -1,4 +1,4 @@
-import { api, type Status } from "@web/api";
+import { api, failureText, type Status } from "@web/api";
 import { log } from "@web/logging";
 import {
   createContext,
@@ -16,6 +16,8 @@ const POLL_MS = 1000;
 type StatusContextValue = {
   /** `null` until the first answer. */
   status: Status | null;
+  /** Why the last reading failed. */
+  problem: string | null;
   refresh: () => Promise<void>;
 };
 
@@ -24,11 +26,14 @@ const StatusContext = createContext<StatusContextValue | null>(null);
 /** Reads the store and host states once a second, and at once after every action. */
 export const StatusProvider: FC<{ children: ReactNode }> = ({ children }) => {
   const [status, setStatus] = useState<Status | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
       setStatus(await api.status());
+      setProblem(null);
     } catch (error) {
+      setProblem(failureText(error));
       log("warn", "web.status.load.failed", { error: String(error) });
     }
   }, []);
@@ -39,7 +44,9 @@ export const StatusProvider: FC<{ children: ReactNode }> = ({ children }) => {
     return () => window.clearInterval(timer);
   }, [refresh]);
 
-  return <StatusContext.Provider value={{ status, refresh }}>{children}</StatusContext.Provider>;
+  return (
+    <StatusContext.Provider value={{ status, problem, refresh }}>{children}</StatusContext.Provider>
+  );
 };
 
 export function useStatus(): StatusContextValue {

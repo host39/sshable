@@ -1,33 +1,40 @@
-import loadingIllustration from "@web/assets/images/loading.svg";
-import { CenteredPage } from "@web/components/Layout/CenteredPage";
-import type { FC } from "react";
 import "@web/components/Suspense/loading.css";
 
-export const DefaultLoading: FC = () => {
+const SIGNALS = [0, 1, 2];
+const UNITS = [16, 34, 52];
+
+/** A terminal reaches a host. */
+export function DefaultLoading({ label = "Opening SSHable" }: { label?: string }) {
   return (
-    <CenteredPage innerClassName="flex flex-col items-center">
-      <img
-        src={loadingIllustration}
-        alt="Illustration of the application loading"
-        className="mx-auto mb-6 h-96 w-auto"
-      />
-      <div className="flex items-center gap-2 text-sm font-medium uppercase tracking-[0.2em] text-slate-400">
-        <span className="flex items-center gap-1">
-          <span>Loading</span>
-          <span
-            className="block h-2 w-2 rounded-full bg-blue-500 animate-dotFlash"
-            style={{ animationDelay: "0s" }}
+    <div role="status" className="app-loading">
+      <svg aria-hidden="true" className="app-loading-art" viewBox="0 0 120 80">
+        <rect className="art-panel" x={2} y={16} width={46} height={48} rx={6} />
+        <path className="art-stroke" d="M11 29l7 6-7 6" />
+        <path className="art-stroke art-cursor" d="M23 42h9" />
+        {SIGNALS.map((signal) => (
+          <circle
+            key={signal}
+            className="art-accent art-signal"
+            cx={54}
+            cy={40}
+            r={2.5}
+            style={{ animationDelay: `${signal * 0.6}s` }}
           />
-          <span
-            className="block h-2 w-2 rounded-full bg-blue-500 animate-dotFlash"
-            style={{ animationDelay: "0.2s" }}
-          />
-          <span
-            className="block h-2 w-2 rounded-full bg-blue-500 animate-dotFlash"
-            style={{ animationDelay: "0.4s" }}
-          />
-        </span>
-      </div>
-    </CenteredPage>
+        ))}
+        {UNITS.map((y, index) => (
+          <g key={y}>
+            <rect className="art-panel" x={86} y={y} width={32} height={12} rx={3} />
+            <circle
+              className="art-accent art-light"
+              cx={93}
+              cy={y + 6}
+              r={2.5}
+              style={{ animationDelay: `${index * 0.3}s` }}
+            />
+          </g>
+        ))}
+      </svg>
+      {label}
+    </div>
   );
-};
+}

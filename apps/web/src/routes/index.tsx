@@ -1,6 +1,7 @@
 import "@web/assets/styles/main.css";
 import { CreateStore } from "@web/components/Store/CreateStore";
 import { HostAsk } from "@web/components/Store/HostAsk";
+import { StoreProblem } from "@web/components/Store/StoreProblem";
 import { UnlockStore } from "@web/components/Store/UnlockStore";
 import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
 import HomePage from "@web/routes/home/page";
@@ -14,7 +15,10 @@ import { Route, Routes } from "react-router-dom";
 
 /** The store comes first: until it is unlocked, every path shows Create Store or Unlock. */
 export function AppRouter() {
-  const { status } = useStatus();
+  const { status, problem, refresh } = useStatus();
+  if (!status && problem) {
+    return <StoreProblem problem={problem} onRetry={refresh} />;
+  }
   if (!status) {
     return <DefaultLoading />;
   }
