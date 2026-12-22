@@ -9,7 +9,7 @@ A FIDO2 security key can unlock the store beside the password (#15, [ADR-002](ad
 | Action | Where | Touches |
 | --- | --- | --- |
 | Unlock | Unlock with Security Key, on the locked screen | 1 |
-| Add | Settings, Security Keys: a name, then the key | 3: create the credential, read its secret, prove that it opens the slot |
+| Add | Settings, Security Keys: a name and the store password, then the key | 3: create the credential, read its secret, prove that it opens the slot |
 | Remove | Settings, Security Keys, asked twice | 0 |
 | Rotate the store key | Settings, Rotate Store Key: the password, then each key in turn | 1 for each key |
 | Remove the password | Settings, once two keys are added | 0 |
@@ -41,7 +41,7 @@ The key must be a USB key, and the desktop user needs access to it. Distribution
 
 ## How It Works
 
-1. SSHable lists the FIDO devices and asks each silently whether it holds one of the store's credentials, so only the right key blinks. Keys that demand verification for every request come last.
+1. SSHable lists the FIDO devices and asks each silently whether it holds one of the store's credentials, so only the right key blinks. Keys that demand verification for every request come last, and when several of those are connected SSHable asks to leave only one, since a PIN tried on the wrong key costs it a try.
 2. The key's `hmac-secret` output for the slot's salt unwraps the store's data key (RSAuth's vault). It never leaves the Rust process.
 3. One request runs at a time. It ends after 60 seconds without an answer, on Cancel, and when the store locks or another store opens.
 

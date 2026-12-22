@@ -267,13 +267,20 @@ impl App {
             .unlock_with(keys)?)
     }
 
-    /// Lets the one connected security key open the store, as `name`. The person touches it three
-    /// times: for the new credential, for its secret, and to prove that the secret opens the store.
-    pub fn add_security_key(&self, name: &str, pin: Option<&str>) -> Result<(), Failure> {
+    /// Lets the one connected security key open the store, as `name`, after checking the password
+    /// of a store that has one. The person touches it three times: for the new credential, for its
+    /// secret, and to prove that the secret opens the store.
+    pub fn add_security_key(
+        &self,
+        name: &str,
+        password: Option<&str>,
+        pin: Option<&str>,
+    ) -> Result<(), Failure> {
         let (keys, (id, header, _), label) = {
             let store = self.store();
             let opened = store.as_ref().ok_or(StoreError::Locked)?;
             let label = opened.security_key_label(name)?;
+            opened.confirm(password)?;
             (opened.data_key()?, opened.vault()?, label)
         };
         let cancel = self.request();
@@ -346,6 +353,11 @@ impl App {
         let cancel = self.request();
         let found = self.security_keys.residents(pin, &cancel)?;
         let views = found.iter().map(FoundKey::from).collect();
+        // Held until they are kept, so a lock comes before the check or clears them after.
+        let _store = self.unlocked()?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(FidoError::Cancelled.into());
+        }
         *guard(&self.found) = found;
         Ok(views)
     }
@@ -369,10 +381,10 @@ impl App {
     /// and come back after the unlock.
     pub fn lock(&self) {
         self.cancel_request();
-        guard(&self.found).clear();
         if let Some(opened) = self.store().as_mut() {
             opened.lock();
         }
+        guard(&self.found).clear();
         guard(&self.last).take();
         self.clipboard.wipe();
         let settings = self.settings();
@@ -398,6 +410,7 @@ impl App {
         *guard(&self.problem) = None;
         guard(&self.failures).clear();
         guard(&self.last).take();
+        guard(&self.found).clear();
         Ok(())
     }
 
@@ -427,9 +440,10 @@ impl App {
         Ok(self.unlocked()?.set_password(new)?)
     }
 
-    /// Makes a recovery key and returns it, the one time it is shown.
-    pub fn new_recovery_key(&self) -> Result<Zeroizing<String>, Failure> {
-        Ok(self.unlocked()?.new_recovery_key()?)
+    /// Makes a recovery key and returns it, the one time it is shown. Checks the password of a
+    /// store that has one.
+    pub fn new_recovery_key(&self, password: Option<&str>) -> Result<Zeroizing<String>, Failure> {
+        Ok(self.unlocked()?.new_recovery_key(password)?)
     }
 
     pub fn remove_recovery_key(&self) -> Result<(), Failure> {
@@ -720,11 +734,13 @@ impl App {
         let _ = self.connect(id, &control);
     }
 
-    /// Enables `id`; a failure turns it off and is kept for its row.
+    /// Enables `id`; a failure turns it off and is kept for its row. When the store locked before
+    /// its secrets were read, the host stays enabled and comes back after the next unlock.
     fn connect(&self, id: &str, control: &ControlPath) -> Result<(), Failure> {
         match self.connections.enable(id, control) {
             Ok(()) => Ok(()),
             Err(ConnectError::Cancelled) => Ok(()),
+            Err(ConnectError::Locked) => Err(ConnectError::Locked.into()),
             Err(error) => {
                 let message = error.to_string();
                 guard(&self.failures).insert(id.to_owned(), message.clone());

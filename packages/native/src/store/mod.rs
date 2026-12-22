@@ -138,16 +138,17 @@ impl Store {
             vault,
         };
         write_store(path, &encode(&file)?, false)?;
-        seen.record(&file.store, file.vault.epoch)?;
-        tracing::info!(epoch = file.vault.epoch, "native.store.created");
-        Ok(Self {
+        let store = Self {
             path: path.to_owned(),
             seen,
             cost,
             file,
             open: Some(Open::new(keys, body)),
             _lock: lock,
-        })
+        };
+        store.remember();
+        tracing::info!(epoch = store.file.vault.epoch, "native.store.created");
+        Ok(store)
     }
 
     /// Opens the store at `path`, locked. Refuses another format before reading further.
@@ -351,9 +352,24 @@ impl Store {
         slots.find(|slot| slot.kind == SlotKind::RecoveryKey)
     }
 
+    /// Checks `password` once more before a new way in is made, so an unlocked window alone gives
+    /// no one lasting access. A store without a password has nothing to check.
+    pub(crate) fn confirm(&self, password: Option<&str>) -> Result<(), StoreError> {
+        let open = self.open.as_ref().ok_or(StoreError::Locked)?;
+        if let Ok(slot) = self.password() {
+            let password = password.ok_or(StoreError::WrongPassword)?;
+            open.keys.confirm(slot, &Secret::Passphrase(password))?;
+        }
+        Ok(())
+    }
+
     /// Makes a recovery key, in place of the one before, and returns it to write down. It is not
-    /// kept anywhere.
-    pub fn new_recovery_key(&mut self) -> Result<Zeroizing<String>, StoreError> {
+    /// kept anywhere. Checks the password of a store that has one.
+    pub fn new_recovery_key(
+        &mut self,
+        password: Option<&str>,
+    ) -> Result<Zeroizing<String>, StoreError> {
+        self.confirm(password)?;
         let open = self.open.as_ref().ok_or(StoreError::Locked)?;
         let key = RecoveryKey::generate(&mut OsRandom);
         let old = self.recovery().map(|slot| slot.id.clone());
@@ -598,13 +614,21 @@ impl Store {
             body: sealed,
         };
         write_store(&self.path, &encode(&file)?, slots)?;
-        self.seen.record(&file.store, file.vault.epoch)?;
         self.file = file;
         if let Some(body) = body {
             open.body = body;
             open.pin();
         }
+        self.remember();
         Ok(())
+    }
+
+    /// Records the epoch just written. The change is on disk by now, so a failure here must not
+    /// report it as failed (a new recovery key would be lost); the next unlock records it.
+    fn remember(&self) {
+        if let Err(error) = self.seen.record(&self.file.store, self.file.vault.epoch) {
+            tracing::warn!(error = %error, "native.store.seen.record-failed");
+        }
     }
 }
 

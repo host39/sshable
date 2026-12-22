@@ -73,6 +73,10 @@ impl Agent {
                     if let Ok(clone) = stream.try_clone() {
                         *serving.lock().unwrap_or_else(PoisonError::into_inner) = Some(clone);
                     }
+                    // Stopped before it could see this connection, so nothing else would end it.
+                    if stopping.load(Ordering::Acquire) {
+                        break;
+                    }
                     if let Err(error) = serve(stream, &key, &stopping) {
                         tracing::warn!(error = %error, "native.agent.connection.failed");
                     }

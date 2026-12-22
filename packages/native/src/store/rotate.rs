@@ -155,7 +155,7 @@ impl Store {
             drop(old);
             self.open = Some(Open::new(keys, body));
         }
-        self.seen.record(&self.file.store, self.file.vault.epoch)?;
+        self.remember();
         tracing::info!(epoch = self.file.vault.epoch, "native.store.rotated");
         Ok(recovery_key)
     }

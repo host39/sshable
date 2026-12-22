@@ -79,7 +79,7 @@ One JSON document with unknown fields refused:
 
 ### Changes, Password Changes and Rotation
 
-- Adding a key, removing a key, renaming one and changing the password replace slots through `Changes` (epoch plus one, new seal) and rewrite the file. The body is re-encrypted with a fresh nonce on every save.
+- Adding a key, removing a key, renaming one and changing the password replace slots through `Changes` (epoch plus one, new seal) and rewrite the file. Adding a key and making a recovery key ask for the store password again, when the store has one. The body is re-encrypted with a fresh nonce on every save.
 - A password change rewraps only the password slot, as #14 asks, so it needs no key touches. An older copy of the file still opens with the old password and shows the data as it was then; SSHable replaces its own backup copy in the same save (below) and says that copies made elsewhere keep the old password.
 - **Rotate store key** is an explicit action (password plus a touch of each remaining key): a new data key and key id, every slot rewrapped, the body re-encrypted. The file changes once, after the last touch. A recovery key cannot be rewrapped without typing it, so the person gets a new one. SSHable suggests it after removing a lost key or when the person says a password leaked. Afterwards no old copy opens anything written later.
 
@@ -112,7 +112,7 @@ One JSON document with unknown fields refused:
 | Has a copy of the file (backup, lost USB stick, cloud folder) | Every host, credential and name; offline guessing pays Argon2id at 128 MiB per guess against a password of at least 12 characters; key slots need the key and its PIN | The metadata listed under File Layout; a weak password chosen by the person; old copies keep the password and keys they had until a rotation |
 | Can change the file but not read it | Edited slots fail the seal, an edited body fails authentication, a swapped older file fails the rollback check on machines that saw a newer one | Deleting or corrupting the file (the previous copy and the person's backups help); a rollback on a machine that never saw the newer epoch |
 | Has a hardware key but not its PIN | Nothing opens: user verification is required | A key without a PIN set: the person is told to set one when adding it |
-| Has the laptop while the store is unlocked | Locking on idle, screen lock and suspend wipes the secrets | Before it locks: every enabled host is reachable through its socket and quick secrets can be picked |
+| Has the laptop while the store is unlocked | Locking on idle, screen lock and suspend wipes the secrets; a new security key, recovery key or password needs the current password, so an exported copy does not open for them | Before it locks: every enabled host is reachable through its socket and quick secrets can be picked. A store without a password has nothing to ask for, so a new way in can be made there |
 | Malware running as the person | Core dumps and same-user ptrace are blocked; the helper sockets check their peer (ADR-001) | It can use any control socket, read the clipboard, log keystrokes including the password, or replace the SSHable binary. SSHable cannot defend against code running as the person and does not claim to |
 | Root, the kernel, physical memory access | Nothing | Out of scope, as is full-disk encryption, which is the person's job |
 

@@ -116,6 +116,35 @@ fn picks_the_key_that_holds_the_credential() {
 }
 
 #[test]
+fn never_tries_a_pin_on_one_of_several_strict_keys() {
+    let go = AtomicBool::new(false);
+    let other = SoftwareKey::new(Some("1357")).strict();
+    let mine = SoftwareKey::new(Some(PIN)).strict();
+    let plain = SoftwareKey::new(Some(PIN));
+    let (keys, plugged) = connected(&[&mine]);
+    let id = keys.create(&party(), &[], Some(PIN), &go).expect("created");
+    let ssh = mine.ssh_key("ssh:", true, false, 1).expect("key");
+    plugged.unplug_all();
+    for key in [&other, &mine, &plain] {
+        plugged.plug(key);
+    }
+    assert!(matches!(
+        keys.evaluate(RP, &[wanted(&id, 1)], Some(PIN), &go),
+        Err(FidoError::Several)
+    ));
+    assert!(matches!(
+        keys.sign(&ssh, b"session", Some(PIN), &go),
+        Some(Err(FidoError::Several))
+    ));
+    assert_eq!((other.retries(), mine.retries()), (8, 8));
+
+    let easy = plain.ssh_key("ssh:", true, false, 2).expect("key");
+    keys.sign(&easy, b"session", None, &go)
+        .expect("a device's")
+        .expect("a key that says what it holds still signs");
+}
+
+#[test]
 fn a_cancelled_request_stops_waiting_for_the_touch() {
     let key = SoftwareKey::new(Some(PIN));
     key.attend(false);

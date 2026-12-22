@@ -43,7 +43,7 @@ While locked the menu lists no hosts. The tray reads the states once a second an
 | --- | --- |
 | To the web view | Host summaries (whether a password or TOTP secret is stored, never the value), key summaries with public keys, pinned host keys, settings, failures as plain sentences |
 | From the web view | Forms: a secret only when the person typed it, sent as keep, clear or set |
-| Once | A new recovery key, for the person to write down |
+| Once | A new recovery key, for the person to write down, after the store password |
 | Never | Stored secret values (quick secrets too: the picker sends ids and Rust copies), private keys and file paths: Open Store, Export Store and Import File show the file picker from Rust, which reads and writes the files itself |
 
 Each command runs on a blocking thread, since unlocking takes about a second and a sign-in up to 45, and a security key waits for its touch. The commands are listed in `packages/native/src/app/commands.rs` and typed in `apps/web/src/api.ts`.

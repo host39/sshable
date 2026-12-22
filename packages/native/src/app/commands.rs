@@ -160,11 +160,17 @@ async fn resume(
 async fn add_security_key(
     handle: AppHandle,
     name: String,
+    password: Option<String>,
     pin: Option<String>,
 ) -> Result<(), Failure> {
+    let password = password.map(zeroize::Zeroizing::new);
     let pin = pin.map(zeroize::Zeroizing::new);
     run(handle, move |app| {
-        app.add_security_key(&name, pin.as_ref().map(|pin| pin.as_str()))
+        app.add_security_key(
+            &name,
+            password.as_ref().map(|password| password.as_str()),
+            pin.as_ref().map(|pin| pin.as_str()),
+        )
     })
     .await
 }
@@ -206,9 +212,11 @@ async fn rotate_security_key(
 
 /// The new recovery key, for the person to write down: the one secret the web view is given.
 #[tauri::command]
-async fn new_recovery_key(handle: AppHandle) -> Result<String, Failure> {
-    run(handle, |app| {
-        app.new_recovery_key().map(|key| key.as_str().to_owned())
+async fn new_recovery_key(handle: AppHandle, password: Option<String>) -> Result<String, Failure> {
+    let password = password.map(zeroize::Zeroizing::new);
+    run(handle, move |app| {
+        app.new_recovery_key(password.as_ref().map(|password| password.as_str()))
+            .map(|key| key.as_str().to_owned())
     })
     .await
 }
