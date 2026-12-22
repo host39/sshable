@@ -28,7 +28,7 @@ What the server did, the file and SSHable do now:
 | Remembers disabled vaults' epochs | Not needed: a new store is a new file with a new store id |
 | Client memory of the highest epoch (rollback check) | SSHable keeps it per store id in `$XDG_STATE_HOME/sshable/seen.json` (not secret: ids and numbers only) and unlocks with `seen` |
 
-RSAuth returns the next header from `Changes::finish` but only a request from `Keys::rotate`; [atb00ker/rsauth#118](https://github.com/atb00ker/rsauth/issues/118) asks for the rotated header too, so offline holders do not repeat the epoch rule by hand. The pinned revision predates it, so SSHable builds that header from the `Rotation` fields with the epoch plus one, and the unlock check that follows proves it.
+RSAuth returns the next header from both `Changes::finish` and `Keys::rotate` ([atb00ker/rsauth#118](https://github.com/atb00ker/rsauth/issues/118)), so SSHable stores it and never applies the epoch rule by hand.
 
 ### Unlock Slots
 

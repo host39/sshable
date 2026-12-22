@@ -6,7 +6,7 @@
 //! in the unlocked store, which wipes it on lock. The file changes once, at the end.
 
 use rsauth::vault::prf::{Asserted, Target};
-use rsauth::vault::{Header, Keys, OsRandom, RecoveryKey, Secret, Slot, SlotKind, new_id};
+use rsauth::vault::{Keys, OsRandom, RecoveryKey, Secret, Slot, SlotKind, new_id};
 use zeroize::Zeroizing;
 
 use crate::store::file::{FORMAT, StoreFile};
@@ -139,17 +139,7 @@ impl Store {
             slots.push(keys.recovery(&mut OsRandom, &id, RECOVERY_LABEL, &key)?);
             recovery_key = Some(Zeroizing::new(key.format()));
         }
-        let rotation = keys.rotate(&open.keys, &self.file.vault, slots, seen)?;
-        // The epoch the new seal covers.
-        let epoch = rotation.epoch.checked_add(1).ok_or(StoreError::Damaged)?;
-        let vault = Header {
-            scheme: rotation.scheme,
-            kid: rotation.kid,
-            epoch,
-            verifier: rotation.verifier,
-            seal: rotation.seal,
-            slots: rotation.slots,
-        };
+        let (_, vault) = keys.rotate(&open.keys, &self.file.vault, slots, seen)?;
         keys.check(&vault)?;
         let file = StoreFile {
             format: FORMAT.to_owned(),
@@ -165,8 +155,8 @@ impl Store {
             drop(old);
             self.open = Some(Open::new(keys, body));
         }
-        self.seen.record(&self.file.store, epoch)?;
-        tracing::info!(epoch, "native.store.rotated");
+        self.seen.record(&self.file.store, self.file.vault.epoch)?;
+        tracing::info!(epoch = self.file.vault.epoch, "native.store.rotated");
         Ok(recovery_key)
     }
 }
