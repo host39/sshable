@@ -3506,7 +3506,7 @@ dependencies = [
 [[package]]
 name = "rsauth"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=a9a58dbf7df49645a9029dc4f34cbd503c69746e#a9a58dbf7df49645a9029dc4f34cbd503c69746e"
+source = "git+https://github.com/atb00ker/rsauth?rev=2cf12dc00de6491a731037f6212d16d6ee1523e8#2cf12dc00de6491a731037f6212d16d6ee1523e8"
 dependencies = [
  "rsauth-core",
  "rsauth-vault",
@@ -3517,7 +3517,7 @@ dependencies = [
 [[package]]
 name = "rsauth-core"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=a9a58dbf7df49645a9029dc4f34cbd503c69746e#a9a58dbf7df49645a9029dc4f34cbd503c69746e"
+source = "git+https://github.com/atb00ker/rsauth?rev=2cf12dc00de6491a731037f6212d16d6ee1523e8#2cf12dc00de6491a731037f6212d16d6ee1523e8"
 dependencies = [
  "async-trait",
  "jiff",
@@ -3530,7 +3530,7 @@ dependencies = [
 [[package]]
 name = "rsauth-vault"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=a9a58dbf7df49645a9029dc4f34cbd503c69746e#a9a58dbf7df49645a9029dc4f34cbd503c69746e"
+source = "git+https://github.com/atb00ker/rsauth?rev=2cf12dc00de6491a731037f6212d16d6ee1523e8#2cf12dc00de6491a731037f6212d16d6ee1523e8"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -4591,7 +4591,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
