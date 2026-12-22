@@ -559,7 +559,9 @@ fn rotation_keeps_every_way_in_and_shuts_out_old_copies() {
     assert!(app.rotate(Some("wrong password here")).is_err());
     assert!(app.rotate(None).is_err());
     assert!(app.rotate_key(Some(PIN)).is_err(), "not started");
-    let started = app.rotate(Some(PASSWORD)).expect("started");
+    let mut started = app.rotate(Some(PASSWORD)).expect("started");
+    // Slots are ordered by their random ids.
+    started.left.sort();
     assert_eq!(started.left, ["Desk", "Safe"]);
     let touches = keys[1].touches();
     let next = app.rotate_key(Some(PIN)).expect("Safe is plugged in");
