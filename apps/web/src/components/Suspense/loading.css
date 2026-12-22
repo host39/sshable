@@ -1,14 +1,108 @@
-@keyframes dotFlash {
-  0%,
-  80%,
-  100% {
-    opacity: 0.3;
+/* The start screen: drawn once, then only its parts move. It fades in after a moment, so a quick
+   start does not flash. */
+.app-loading {
+  --cycle: 3.2s;
+  --art-accent: light-dark(#2563eb, #60a5fa);
+  --art-line: light-dark(#cbd5e1, #475569);
+  --art-text: light-dark(#475569, #94a3b8);
+  --art-panel: light-dark(#ffffff, #1e293b);
+  display: flex;
+  min-height: 100dvh;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.25rem;
+  padding: 1rem;
+  color: var(--art-text);
+  font-size: 0.875rem;
+  animation: start-in 0.3s ease-out 0.15s both;
+}
+
+.app-loading .app-loading-art {
+  width: 9rem;
+  height: 6rem;
+  overflow: visible;
+}
+
+.app-loading-art * {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.art-line {
+  fill: var(--art-line);
+}
+
+.art-accent {
+  fill: var(--art-accent);
+}
+
+.art-panel {
+  fill: var(--art-panel);
+  stroke: var(--art-line);
+  stroke-width: 2;
+}
+
+.art-stroke {
+  fill: none;
+  stroke: var(--art-accent);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.art-signal {
+  animation: art-signal 1.8s linear infinite both;
+}
+
+.art-cursor {
+  animation: art-cursor 0.9s steps(1) infinite;
+}
+
+.art-light {
+  animation: art-light 1.8s ease-in-out infinite both;
+}
+
+@keyframes start-in {
+  from {
+    opacity: 0;
   }
-  40% {
+}
+
+@keyframes art-signal {
+  0% {
+    opacity: 0;
+    transform: translateX(0);
+  }
+  20%,
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(26px);
+  }
+}
+
+@keyframes art-cursor {
+  50% {
+    opacity: 0;
+  }
+}
+
+@keyframes art-light {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
     opacity: 1;
   }
 }
 
-.animate-dotFlash {
-  animation: dotFlash 1.2s infinite both;
+@media (prefers-reduced-motion: reduce) {
+  .app-loading,
+  .app-loading * {
+    animation: none;
+  }
 }
