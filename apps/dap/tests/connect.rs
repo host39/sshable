@@ -618,7 +618,7 @@ fn waits_for_the_unlock_after_a_drop() {
 #[ignore = "needs scripts/tests/sshd.sh"]
 fn an_exported_store_connects_on_another_machine() {
     const STORE_PASSWORD: &str = "correct horse battery staple";
-    let cheap = Cost::fixed(19 * 1024, 1);
+    let cheap = Cost::fixed(19 * 1024, 2);
     let first = Scratch::new("export-first");
     let host = Host {
         password: Some(PASSWORD.to_owned()),
@@ -867,7 +867,7 @@ fn quick_secrets_of_a_connected_host() {
             runtime: scratch.0.join("run"),
             helper: PathBuf::from(env!("CARGO_BIN_EXE_sshable")),
         },
-        Cost::fixed(19 * 1024, 1),
+        Cost::fixed(19 * 1024, 2),
         Box::new(clip.clone()),
         Box::new(Hid::default()),
     )

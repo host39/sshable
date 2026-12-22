@@ -8,7 +8,7 @@ const PASSWORD: &str = "correct horse battery staple";
 const OTHER: &str = "tr0ub4dor and three more words";
 
 /// The cheapest cost RSAuth accepts, so tests stay fast.
-const CHEAP: Cost = Cost::fixed(19 * 1024, 1);
+const CHEAP: Cost = Cost::fixed(19 * 1024, 2);
 
 struct Scratch(PathBuf);
 

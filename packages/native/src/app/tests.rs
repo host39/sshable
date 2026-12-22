@@ -4,7 +4,7 @@ use crate::app::views::SecretChange;
 use crate::clipboard::tests::FakeBoard;
 use crate::fido::{SoftwareKey, SoftwareKeys};
 
-const CHEAP: Cost = Cost::fixed(19 * 1024, 1);
+const CHEAP: Cost = Cost::fixed(19 * 1024, 2);
 const PASSWORD: &str = "correct horse battery staple";
 
 /// A throwaway home: settings, seen epochs, runtime folder and store under one folder, a

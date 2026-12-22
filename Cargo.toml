@@ -28,7 +28,7 @@ ed25519-dalek = { version = "3", default-features = false }
 data-encoding = "2.11"
 # TOTP codes (RFC 6238) for keyboard-interactive prompts (ADR-001).
 hmac = "0.13"
-rsauth = { git = "https://github.com/atb00ker/rsauth", rev = "33531769bedce92e1e54e8b51f02361a8c0cd817", default-features = false, features = ["vault-os"] }
+rsauth = { git = "https://github.com/atb00ker/rsauth", rev = "a9a58dbf7df49645a9029dc4f34cbd503c69746e", default-features = false, features = ["vault-os"] }
 # Locks the pages of the unlocked store against swapping, behind a safe guard (#32).
 region = "4"
 rustix = { version = "1", features = ["event", "fs", "net", "process", "time"] }
