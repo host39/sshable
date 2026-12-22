@@ -10,13 +10,8 @@
       "Bash(cargo metadata *)",
       "Bash(cargo tree *)",
       "Bash(make help)",
-      "Bash(make lint)",
-      "Bash(make format)",
-      "Bash(make type-check)",
       "Bash(make test)",
-      "Bash(make boundaries)",
       "Bash(make check)",
-      "Bash(make ci)",
       "Bash(make build)",
       "Bash(pnpm type-check)",
       "Bash(pnpm test)",
@@ -42,13 +37,13 @@
       "Bash(make clean)",
       "Bash(make install)",
       "Bash(make update)",
+      "Bash(make update-latest)",
       "Bash(pnpm install *)",
       "Bash(pnpm install)",
       "Bash(pnpm up *)",
       "Bash(pnpm update *)",
       "Bash(cargo update *)",
-      "Bash(cargo add *)",
-      "Bash(make dev-desktop)"
+      "Bash(cargo add *)"
     ]
   }
 }

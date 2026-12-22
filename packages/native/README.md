@@ -14,4 +14,4 @@ Shared Rust for the desktop app in `apps/dap`. The app is a thin shell that adds
 | Window backend | `src/app/`: `App` holds the settings, the store and the connections; `commands.rs` are the commands the web app invokes, `views.rs` what crosses to the web view ([docs](../../docs/window.md)) |
 | Connections | `src/connect/`: enable, disable and test a host through a control master, reconnect it after a drop, the askpass and known hosts broker, the private agent and helper mode ([docs](../../docs/connections.md)) |
 
-Put the code the app's features need here (connections, settings, commands the web app invokes) and keep window and tray wiring in `apps/dap`. This package never depends on an app (`make boundaries`).
+Put the code the app's features need here (connections, settings, commands the web app invokes) and keep window and tray wiring in `apps/dap`. This package never depends on an app (`pnpm boundaries`).

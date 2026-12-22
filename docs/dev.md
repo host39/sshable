@@ -16,17 +16,13 @@ SSHable is a local Linux desktop app with no server (macOS later, #23). It follo
 
 | Command | Checks |
 | --- | --- |
-| `make lint` | rustfmt, Clippy (`-D warnings`), Rust import paths, Biome, markdownlint |
-| `make type-check` | `cargo check` (all targets, all features) + `tsc` |
 | `make test` | `cargo test --workspace` + TypeScript tests |
-| `make boundaries` | Crate dependency rules in `boundaries.config.mjs` |
+| `make check` | Format, lint (rustfmt, Clippy with `-D warnings`, Rust import paths, Biome, markdownlint), type-check, test and boundaries (`boundaries.config.mjs`) |
 | `make audit` | Dependency advisories, licenses and sources (`deny.toml`, cargo-deny) + `pnpm audit --prod` |
-| `make check` | format + lint + type-check + test + boundaries |
-| `make ci` | The same checks without writes |
 
 The connection tests need a real `sshd` and are ignored by default: `sudo bash scripts/tests/sshd.sh` starts one with throwaway users on a disposable machine, then `cargo test -p sshable-dap --test connect -- --ignored` runs them ([connections](connections.md#live-tests)).
 
-CI (`.github/workflows/ci.yml`) runs the web and Markdown checks on a small runner and the Rust checks with WebKitGTK on Ubuntu, including the connection tests against a local `sshd`. The Security workflow (`.github/workflows/security.yml`) runs cargo-deny, `pnpm audit --prod` and zizmor on every pull request and weekly. Husky runs Biome and rustfmt on staged files before a commit and refuses to delete `main` or the default branch on push.
+CI (`.github/workflows/code-quality.yml`) skips what a change cannot affect (`scripts/ci-scope.sh`), and runs the web and Markdown checks on a small runner and the Rust checks with WebKitGTK on Ubuntu, including the connection tests against a local `sshd`. The Security workflow (`.github/workflows/security.yml`) runs cargo-deny, `pnpm audit --prod` and zizmor on every pull request and weekly. Husky runs Biome and rustfmt on staged files before a commit and refuses to delete `main` or the default branch on push. [Dependency updates](dependency-updates.md) wait seven days.
 
 ## Shared Template
 
