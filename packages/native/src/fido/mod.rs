@@ -100,7 +100,12 @@ impl SecurityKeys {
         cancel: &AtomicBool,
     ) -> Result<Evaluated, FidoError> {
         let _turn = self.turn(cancel)?;
-        for mut client in self.clients(cancel)? {
+        let mut clients = self.clients(cancel)?;
+        let ambiguous = ambiguous(&clients);
+        for client in &mut clients {
+            if ambiguous && client.always_verifies() {
+                return Err(FidoError::Several);
+            }
             if let Some(output) = client.evaluate(rp_id, wanted, pin)? {
                 return Ok(output);
             }
@@ -112,7 +117,11 @@ impl SecurityKeys {
     fn assert(&self, request: &Request<'_>, cancel: &AtomicBool) -> Result<Signed, FidoError> {
         let _turn = self.turn(cancel)?;
         let mut clients = self.clients(cancel)?;
+        let ambiguous = ambiguous(&clients);
         for client in &mut clients {
+            if ambiguous && client.always_verifies() {
+                return Err(FidoError::Several);
+            }
             if let Some(signed) = client.sign(request, false)? {
                 return Ok(signed);
             }
@@ -180,6 +189,13 @@ impl SecurityKeys {
             std::thread::sleep(POLL);
         }
     }
+}
+
+/// Whether more than one key asks for the PIN before it says what it holds. Which one the PIN is
+/// for cannot be told, and a wrong one costs the other key a try.
+fn ambiguous(clients: &[Client<'_>]) -> bool {
+    let asking = clients.iter().filter(|client| client.always_verifies());
+    asking.count() > 1
 }
 
 #[cfg(test)]

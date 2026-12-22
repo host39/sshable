@@ -686,3 +686,23 @@ fn rotation_leaves_nothing_for_the_old_key() {
     store.unlock(PASSWORD).expect("the same password");
     assert_eq!(store.body().expect("open"), &homelab());
 }
+
+#[test]
+fn a_saved_change_counts_when_its_epoch_cannot_be_recorded() {
+    let scratch = Scratch::new("seen-fails");
+    let mut store = scratch.create();
+    // A folder where the next version of `seen.json` goes: every write of it fails.
+    let blocked = scratch.0.join("state/seen.json.new");
+    fs::create_dir_all(&blocked).expect("folder");
+    let key = store.new_recovery_key(Some(PASSWORD)).expect("made");
+    let rotated = store.rotate(Some(PASSWORD)).expect("rotated");
+    let fresh = rotated.recovery_key.expect("a new one");
+    drop(store);
+
+    fs::remove_dir(&blocked).expect("removed");
+    let mut store = scratch.open();
+    assert!(store.recover(&key, OTHER).is_err(), "rotated away");
+    store
+        .recover(&fresh, OTHER)
+        .expect("the key that was shown");
+}

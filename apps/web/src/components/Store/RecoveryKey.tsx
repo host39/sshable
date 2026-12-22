@@ -1,7 +1,7 @@
 import { api, failureText } from "@web/api";
 import Button from "@web/components/Button/Button";
 import { useStatus } from "@web/status/StatusProvider";
-import { type FC, useState } from "react";
+import { type FC, type FormEvent, useState } from "react";
 
 /** A new recovery key, the one time it is shown. */
 export const ShownKey: FC<{ value: string; onDone: () => void }> = ({ value, onDone }) => (
@@ -22,6 +22,7 @@ export const ShownKey: FC<{ value: string; onDone: () => void }> = ({ value, onD
 export const RecoveryKey: FC = () => {
   const { status, refresh } = useStatus();
   const [key, setKey] = useState<string | null>(null);
+  const [password, setPassword] = useState("");
   const [confirming, setConfirming] = useState<"replace" | "remove" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,7 +42,18 @@ export const RecoveryKey: FC = () => {
     }
   };
 
-  const make = () => act(api.newRecoveryKey);
+  const make = (event: FormEvent) => {
+    event.preventDefault();
+    if (exists && confirming !== "replace") {
+      setConfirming("replace");
+      return;
+    }
+    act(async () => {
+      const made = await api.newRecoveryKey(status?.password ? password : null);
+      setPassword("");
+      return made;
+    });
+  };
   const remove = () =>
     act(async () => {
       await api.removeRecoveryKey();
@@ -63,28 +75,41 @@ export const RecoveryKey: FC = () => {
           {error}
         </p>
       )}
-      {!key && !exists && (
-        <Button className="self-start" disabled={busy} onClick={make}>
-          Make Recovery Key
-        </Button>
-      )}
-      {!key && exists && (
-        <div className="flex gap-2">
-          <Button
-            variant="white"
-            disabled={busy}
-            onClick={() => (confirming === "replace" ? make() : setConfirming("replace"))}
-          >
-            {confirming === "replace" ? "Replace the Old One" : "Replace"}
-          </Button>
-          <Button
-            variant="white"
-            disabled={busy}
-            onClick={() => (confirming === "remove" ? remove() : setConfirming("remove"))}
-          >
-            {confirming === "remove" ? "Remove for Good" : "Remove"}
-          </Button>
-        </div>
+      {!key && (
+        <form onSubmit={make} className="flex flex-col gap-3">
+          {status?.password && (
+            <label className="field-label">
+              Store Password
+              <input
+                className="field"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                required
+              />
+              {exists && <span className="hint font-normal">Only to replace the key.</span>}
+            </label>
+          )}
+          {exists ? (
+            <div className="flex gap-2">
+              <Button type="submit" variant="white" disabled={busy}>
+                {confirming === "replace" ? "Replace the Old One" : "Replace"}
+              </Button>
+              <Button
+                variant="white"
+                disabled={busy}
+                onClick={() => (confirming === "remove" ? remove() : setConfirming("remove"))}
+              >
+                {confirming === "remove" ? "Remove for Good" : "Remove"}
+              </Button>
+            </div>
+          ) : (
+            <Button type="submit" className="self-start" disabled={busy}>
+              Make Recovery Key
+            </Button>
+          )}
+        </form>
       )}
     </section>
   );

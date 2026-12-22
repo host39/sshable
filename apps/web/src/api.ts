@@ -146,14 +146,14 @@ export const api = {
   unlock: (password: string, anyway = false) => invoke<void>("unlock", { password, anyway }),
   unlockWithKey: (pin: string | null, anyway = false) =>
     invoke<void>("unlock_with_key", { pin, anyway }),
-  addSecurityKey: (name: string, pin: string | null) =>
-    invoke<void>("add_security_key", { name, pin }),
+  addSecurityKey: (name: string, password: string | null, pin: string | null) =>
+    invoke<void>("add_security_key", { name, password, pin }),
   removeSecurityKey: (id: string) => invoke<void>("remove_security_key", { id }),
   cancelRequest: () => invoke<void>("cancel_request"),
   rotateStoreKey: (password: string | null) =>
     invoke<RotationView>("rotate_store_key", { password }),
   rotateSecurityKey: (pin: string | null) => invoke<RotationView>("rotate_security_key", { pin }),
-  newRecoveryKey: () => invoke<string>("new_recovery_key"),
+  newRecoveryKey: (password: string | null) => invoke<string>("new_recovery_key", { password }),
   removeRecoveryKey: () => invoke<void>("remove_recovery_key"),
   recover: (key: string, next: string, anyway: boolean) =>
     invoke<void>("recover", { key, new: next, anyway }),

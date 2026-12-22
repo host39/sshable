@@ -242,15 +242,17 @@ const StartAtLogin: FC<{ enabled: boolean; onChange: (enabled: boolean) => void 
 const SecurityKeys: FC = () => {
   const { status, refresh } = useStatus();
   const [name, setName] = useState("");
+  const [password, setPassword] = useState("");
   const [confirming, setConfirming] = useState<string | null>(null);
   const [note, setNote] = useState<Note | null>(null);
   const keys = status?.securityKeys ?? [];
 
   const add = async (pin: string | null) => {
     setNote(null);
-    await api.addSecurityKey(name.trim(), pin);
+    await api.addSecurityKey(name.trim(), status?.password ? password : null, pin);
     setNote({ text: `${name.trim()} now unlocks the store.`, error: false });
     setName("");
+    setPassword("");
     await refresh();
   };
 
@@ -305,6 +307,9 @@ const SecurityKeys: FC = () => {
             required
           />
         </label>
+        {status?.password && (
+          <PasswordField label="Store Password" value={password} onChange={setPassword} />
+        )}
       </KeyRequest>
       <Message note={note} />
     </Panel>

@@ -139,6 +139,20 @@ fn a_failed_enable_leaves_the_host_off_with_the_reason() {
 }
 
 #[test]
+fn a_locked_store_leaves_an_enabled_host_enabled() {
+    let scratch = Scratch::new("enable-locked");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    let id = app.add_host(form("router")).expect("added");
+    app.update(|settings| settings.enabled.push(id.clone()))
+        .expect("saved");
+    app.lock();
+    // The store locked between the unlock and the sign-in that follows it.
+    app.reconnect(&id);
+    assert_eq!(app.waiting(), [id], "it comes back after the next unlock");
+}
+
+#[test]
 fn edits_keep_untouched_secrets_and_removes_hosts() {
     let scratch = Scratch::new("edit");
     let app = scratch.app();
@@ -369,11 +383,17 @@ fn unlocks_with_the_password_and_each_security_key() {
     for (key, name, pin) in [(&one, "Desk", PIN), (&two, "Safe", "1357")] {
         scratch.2.unplug_all();
         scratch.2.plug(key);
-        let asked = app.add_security_key(name, None).expect_err("needs the PIN");
+        let asked = app
+            .add_security_key(name, Some(PASSWORD), None)
+            .expect_err("needs the PIN");
         assert_eq!(asked.kind, "pin");
-        app.add_security_key(name, Some(pin)).expect("added");
+        app.add_security_key(name, Some(PASSWORD), Some(pin))
+            .expect("added");
         assert_eq!(key.touches(), 3);
-        assert!(app.add_security_key("Again", Some(pin)).is_err());
+        assert!(
+            app.add_security_key("Again", Some(PASSWORD), Some(pin))
+                .is_err()
+        );
     }
     let names: Vec<_> = app
         .status()
@@ -416,7 +436,8 @@ fn never_removes_the_last_way_in() {
         assert!(app.remove_password(PASSWORD).is_err(), "needs two keys");
         scratch.2.unplug_all();
         scratch.2.plug(key);
-        app.add_security_key(name, Some(PIN)).expect("added");
+        app.add_security_key(name, Some(PASSWORD), Some(PIN))
+            .expect("added");
     }
     assert!(app.set_password("another long password").is_err());
     assert!(app.remove_password("wrong password here").is_err());
@@ -452,7 +473,7 @@ fn locking_stops_a_waiting_security_key() {
     key.attend(false);
     scratch.2.plug(&key);
     std::thread::scope(|scope| {
-        let adding = scope.spawn(|| app.add_security_key("Desk", Some(PIN)));
+        let adding = scope.spawn(|| app.add_security_key("Desk", Some(PASSWORD), Some(PIN)));
         std::thread::sleep(std::time::Duration::from_millis(300));
         // The window keeps working while the key blinks.
         assert_eq!(app.status().store, StoreState::Unlocked);
@@ -501,8 +522,8 @@ fn the_recovery_key_opens_the_store_and_sets_a_new_password() {
     app.create(PASSWORD).expect("created");
     app.add_host(form("router")).expect("host");
     assert!(!app.status().recovery_key, "none unless asked for");
-    let first = app.new_recovery_key().expect("made");
-    let second = app.new_recovery_key().expect("made again");
+    let first = app.new_recovery_key(Some(PASSWORD)).expect("made");
+    let second = app.new_recovery_key(Some(PASSWORD)).expect("made again");
     app.lock();
     assert!(app.status().recovery_key);
     assert!(app.recover(&first, NEW, false).is_err(), "replaced");
@@ -524,17 +545,34 @@ fn the_recovery_key_opens_the_store_and_sets_a_new_password() {
 }
 
 #[test]
+fn a_new_way_in_needs_the_password() {
+    let scratch = Scratch::new("confirm");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    let key = SoftwareKey::new(Some(PIN));
+    scratch.2.plug(&key);
+    for password in [None, Some("wrong password here")] {
+        assert!(app.new_recovery_key(password).is_err());
+        assert!(app.add_security_key("Desk", password, Some(PIN)).is_err());
+    }
+    let status = app.status();
+    assert!(!status.recovery_key && status.security_keys.is_empty());
+    assert_eq!(key.touches(), 0, "refused before the key blinks");
+}
+
+#[test]
 fn a_recovery_key_is_not_a_way_in_for_every_day() {
     let scratch = Scratch::new("recovery-last");
     let app = scratch.app();
     app.create(PASSWORD).expect("created");
-    app.new_recovery_key().expect("made");
+    app.new_recovery_key(Some(PASSWORD)).expect("made");
     let keys = [SoftwareKey::new(Some(PIN)), SoftwareKey::new(Some(PIN))];
     for (key, name) in keys.iter().zip(["One", "Two"]) {
         assert!(app.remove_password(PASSWORD).is_err());
         scratch.2.unplug_all();
         scratch.2.plug(key);
-        app.add_security_key(name, Some(PIN)).expect("added");
+        app.add_security_key(name, Some(PASSWORD), Some(PIN))
+            .expect("added");
     }
     app.remove_password(PASSWORD).expect("two keys");
     let ids: Vec<_> = app.status().security_keys;
@@ -552,9 +590,10 @@ fn rotation_keeps_every_way_in_and_shuts_out_old_copies() {
     for (key, name) in keys.iter().zip(["Desk", "Safe"]) {
         scratch.2.unplug_all();
         scratch.2.plug(key);
-        app.add_security_key(name, Some(PIN)).expect("added");
+        app.add_security_key(name, Some(PASSWORD), Some(PIN))
+            .expect("added");
     }
-    let old = app.new_recovery_key().expect("made");
+    let old = app.new_recovery_key(Some(PASSWORD)).expect("made");
 
     assert!(app.rotate(Some("wrong password here")).is_err());
     assert!(app.rotate(None).is_err());
@@ -600,7 +639,8 @@ fn a_changed_way_in_or_a_lock_stops_a_rotation() {
     app.create(PASSWORD).expect("created");
     let key = SoftwareKey::new(Some(PIN));
     scratch.2.plug(&key);
-    app.add_security_key("Desk", Some(PIN)).expect("added");
+    app.add_security_key("Desk", Some(PASSWORD), Some(PIN))
+        .expect("added");
     app.rotate(Some(PASSWORD)).expect("started");
     app.lock();
     app.unlock(PASSWORD, false).expect("unlocked");
