@@ -61,11 +61,10 @@ fn runs(pages: &BTreeSet<usize>) -> Vec<(usize, usize)> {
 mod tests {
     use super::*;
 
-    use std::fs;
-
     /// `VmLck` from `/proc/self/status`, in KiB.
+    #[cfg(target_os = "linux")]
     fn locked() -> u64 {
-        fs::read_to_string("/proc/self/status")
+        std::fs::read_to_string("/proc/self/status")
             .expect("status")
             .lines()
             .find_map(|line| line.strip_prefix("VmLck:"))
@@ -79,6 +78,7 @@ mod tests {
         assert_eq!(runs(&pages), [(3, 3), (9, 1), (11, 2)]);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn locks_the_pages_while_held() {
         let secret = vec![7u8; 256 * 1024];

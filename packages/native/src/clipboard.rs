@@ -6,6 +6,9 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+use arboard::SetExtApple;
+#[cfg(target_os = "linux")]
 use arboard::{LinuxClipboardKind, SetExtLinux};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -20,8 +23,8 @@ pub trait Board: Send {
 }
 
 /// The desktop's clipboard through `arboard`: the Wayland data control protocol where the
-/// compositor offers it (KDE, wlroots), X11 otherwise (also through XWayland on GNOME). On
-/// Linux the copy is served by this process, so the connection stays open while SSHable runs.
+/// compositor offers it (KDE, wlroots), X11 otherwise (also through XWayland on GNOME), and the
+/// general pasteboard on macOS. On Linux the copy is served by this process, so the connection stays open while SSHable runs.
 #[derive(Default)]
 pub struct SystemBoard(Option<arboard::Clipboard>);
 
@@ -38,10 +41,10 @@ impl SystemBoard {
 
 impl Board for SystemBoard {
     fn copy(&mut self, text: &str) -> Result<(), String> {
-        self.open()?
-            .set()
-            .clipboard(LinuxClipboardKind::Clipboard)
-            .exclude_from_history()
+        let set = self.open()?.set();
+        #[cfg(target_os = "linux")]
+        let set = set.clipboard(LinuxClipboardKind::Clipboard);
+        set.exclude_from_history()
             .text(text)
             .map_err(|error| error.to_string())
     }

@@ -19,8 +19,8 @@ classify() (
     case "$path" in
       *.md) markdown=true ;;
       apps/web/*) web=true ;;
-      apps/dap/package.json) rust=true web=true ;;
-      apps/dap/*|packages/native/*|scripts/tests/*|Cargo.lock|Cargo.toml|rust-toolchain.toml|rustfmt.toml|.cargo/*)
+      apps/dap/package.json|apps/dmg/package.json) rust=true web=true ;;
+      apps/dap/*|apps/dmg/*|packages/macos/*|packages/native/*|scripts/tests/*|Cargo.lock|Cargo.toml|rust-toolchain.toml|rustfmt.toml|.cargo/*)
         rust=true ;;
       *) return 1 ;;
     esac

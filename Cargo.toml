@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/dap", "packages/native"]
+members = ["apps/dap", "apps/dmg", "packages/macos", "packages/native"]
 
 [workspace.package]
 version = "0.0.0"
@@ -10,6 +10,7 @@ publish = false
 license = "MIT"
 
 [workspace.dependencies]
+sshable-macos = { path = "packages/macos" }
 sshable-native = { path = "packages/native" }
 
 # The clipboard of quick secrets (#26, ADR-001): text only, regular clipboard, marked for
@@ -24,6 +25,16 @@ hkdf = "0.13"
 p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "std"] }
 # Only for the software security key of the tests; `ssh-key` builds it anyway.
 ed25519-dalek = { version = "3", default-features = false }
+# FIDO2 security keys on macOS (ADR-004): IOKit behind a safe interface, shared with the system.
+hidapi = { version = "2.6", default-features = false, features = ["macos-shared-device"] }
+# macOS calls without a safe wrapper (`packages/macos`), and the bindings Tauri already builds.
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWorkspace", "std"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGEventSource", "CGEventTypes", "std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSDistributedNotificationCenter", "NSNotification", "NSString", "std"] }
+# Socket peers and interface addresses on macOS, which `rustix` does not cover.
+nix = { version = "0.31", default-features = false, features = ["net", "socket"] }
 # RSAuth's offline vault (ADR-002): no HTTP, database or async runtime without default features.
 data-encoding = "2.11"
 # TOTP codes (RFC 6238) for keyboard-interactive prompts (ADR-001).

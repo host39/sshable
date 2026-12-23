@@ -1,13 +1,11 @@
-//! Lock triggers (#32, ADR-002): the store locks before the machine sleeps, when the screen
-//! locks, and after the session has been idle for `idleLockMinutes`. Each source runs on its own
-//! thread and calls the app's `lock` with the [`Trigger`]; what enabled connections do then
-//! follows `whileLocked` (#14).
+//! Lock triggers on Linux, from logind and the desktop over D-Bus. Each source runs on its own
+//! thread.
 //!
 //! | Trigger | Source |
 //! | --- | --- |
 //! | Sleep | logind `PrepareForSleep`, with a delay inhibitor so the lock finishes first |
 //! | Screen lock | the logind session's `LockedHint` turning true, and its `Lock` signal |
-//! | Idle | GNOME's Mutter idle monitor, else `org.freedesktop.ScreenSaver.GetSessionIdleTime`, else the logind session's `IdleHint`, read every [`IDLE_POLL`] |
+//! | Idle | GNOME's Mutter idle monitor, else `org.freedesktop.ScreenSaver.GetSessionIdleTime`, else the logind session's `IdleHint` |
 //!
 //! A source the desktop lacks is logged once and skipped; the others keep working.
 
@@ -17,25 +15,13 @@ use rustix::time::{ClockId, clock_gettime};
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{OwnedFd, OwnedObjectPath};
 
-/// How often the idle time is read: the lock comes at most this late.
-const IDLE_POLL: Duration = Duration::from_secs(15);
+use crate::triggers::{IDLE_POLL, Trigger, idle};
 
 const LOGIND: &str = "org.freedesktop.login1";
 const MANAGER_PATH: &str = "/org/freedesktop/login1";
 const MANAGER: &str = "org.freedesktop.login1.Manager";
 const SESSION: &str = "org.freedesktop.login1.Session";
 const USER: &str = "org.freedesktop.login1.User";
-
-/// Why the store locked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Trigger {
-    /// The machine is about to suspend or hibernate.
-    Sleep,
-    /// The screen locked.
-    ScreenLock,
-    /// The session was idle for the configured time.
-    Idle,
-}
 
 /// Starts every lock trigger the desktop offers. `timeout` reads the idle timeout at each poll,
 /// `None` for never, so a change in the settings applies at once. The threads run for the life of
@@ -148,20 +134,6 @@ fn screen(locked: impl Iterator<Item = bool>, lock: &dyn Fn(Trigger)) {
     for locked in locked {
         if locked {
             lock(Trigger::ScreenLock);
-        }
-    }
-}
-
-/// Locks once when the idle time reaches the limit read with it, and again only after the person
-/// was back. A `None` limit never locks.
-fn idle(readings: impl Iterator<Item = (Duration, Option<Duration>)>, lock: &dyn Fn(Trigger)) {
-    let mut fired = false;
-    for (idle, limit) in readings {
-        if limit.is_none_or(|limit| idle < limit) {
-            fired = false;
-        } else if !fired {
-            fired = true;
-            lock(Trigger::Idle);
         }
     }
 }
@@ -284,21 +256,5 @@ mod tests {
             locks.borrow_mut().push(trigger);
         });
         assert_eq!(*locks.borrow(), [Trigger::ScreenLock, Trigger::ScreenLock]);
-    }
-
-    #[test]
-    fn idle_locks_once_per_absence() {
-        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
-        let locks = RefCell::new(0);
-        idle(
-            [1, 14, 15, 16, 40, 0, 3, 15, 20]
-                .map(|reading| (minutes(reading), Some(minutes(15))))
-                .into_iter(),
-            &|trigger| {
-                assert_eq!(trigger, Trigger::Idle);
-                *locks.borrow_mut() += 1;
-            },
-        );
-        assert_eq!(*locks.borrow(), 2);
     }
 }

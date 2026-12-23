@@ -1,5 +1,5 @@
-//! Enabling hosts against a real `sshd` (#17). Start it with `sudo bash scripts/tests/sshd.sh`,
-//! then `cargo test -p sshable-dap --test connect -- --ignored`. The SSHable binary itself is
+//! Enabling hosts against a real `sshd` (#17). Start it with `sudo bash scripts/tests/sshd.sh`
+//! (`sshd-macos.sh` on macOS), then `cargo test -p sshable-dap --test connect -- --ignored`. The SSHable binary itself is
 //! the askpass and known hosts helper, as in the app.
 
 use std::fs;
@@ -77,6 +77,20 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A host with a password, and a TOTP code where the test `sshd` can ask for one: macOS loads no
+/// PAM module that checks codes.
+fn guarded() -> Host {
+    Host {
+        password: Some(PASSWORD.to_owned()),
+        totp: cfg!(target_os = "linux").then(|| Totp::parse(TOTP_SECRET).expect("totp")),
+        ..host(if cfg!(target_os = "linux") {
+            "sshable-totp"
+        } else {
+            "sshable-pw"
+        })
     }
 }
 
@@ -184,6 +198,7 @@ fn enable_and_disable(name: &str, host: &Host, keys: &[Key]) {
 }
 
 /// The master's arguments and environment carry the broker's path and no secret.
+#[cfg(target_os = "linux")]
 fn assert_no_secret_in_processes(root: &Path) {
     let marker = root.join("run").display().to_string();
     let mut masters = 0;
@@ -207,6 +222,22 @@ fn assert_no_secret_in_processes(root: &Path) {
     assert_eq!(masters, 1, "one master runs");
 }
 
+/// The master's arguments, and its environment where macOS shows it, carry no secret.
+#[cfg(target_os = "macos")]
+fn assert_no_secret_in_processes(root: &Path) {
+    let output = Command::new("/bin/ps")
+        .args(["-axwwE", "-o", "command="])
+        .output()
+        .expect("ps runs");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let marker = root.display().to_string();
+    let masters: Vec<&str> = text.lines().filter(|line| line.contains(&marker)).collect();
+    assert_eq!(masters.len(), 1, "one master runs");
+    for secret in [PASSWORD, TOTP_SECRET, KEY_PASSPHRASE, PIN, "PRIVATE KEY"] {
+        assert!(!masters[0].contains(secret));
+    }
+}
+
 /// Only sockets are left in the runtime and socket folders: no key or answer file.
 fn assert_no_secret_files(root: &Path) {
     for folder in ["run", "sockets"] {
@@ -227,6 +258,7 @@ fn password_host() {
     enable_and_disable("password", &host, &[]);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs scripts/tests/sshd.sh"]
 fn password_and_totp_host() {
@@ -277,11 +309,7 @@ fn quitting_closes_every_connection() {
 fn test_connection_signs_in_and_leaves_nothing() {
     let scratch = Scratch::new("test");
     let connections = scratch.connections(&[], &[]);
-    let host = Host {
-        password: Some(PASSWORD.to_owned()),
-        totp: Some(Totp::parse(TOTP_SECRET).expect("totp")),
-        ..host("sshable-totp")
-    };
+    let host = guarded();
     connections
         .test(Login::new(&host, &[]).expect("login"))
         .expect("signed in");
@@ -365,7 +393,10 @@ fn failures_say_why_and_leave_the_host_off() {
     }
 }
 
+#[cfg(target_os = "linux")]
 const SOFTHSM: &str = "/usr/lib/softhsm/libsofthsm2.so";
+#[cfg(target_os = "macos")]
+const SOFTHSM: &str = "/opt/homebrew/lib/softhsm/libsofthsm2.so";
 const TOKEN_PUBLIC: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBBbLVS4cArK1+KPjs7PQmkYiymwFoFHr8PXroWR3oHvIpsJtt3EIr7DcOlqMc/yLC0R9PTOHvoexx1Em85zA2Xo=";
 
 fn token(pin: Option<&str>) -> Key {
@@ -446,11 +477,7 @@ fn kill(pid: u32) {
 fn reconnects_after_the_master_dies() {
     let scratch = Scratch::new("killed");
     let control = scratch.control();
-    let host = Host {
-        password: Some(PASSWORD.to_owned()),
-        totp: Some(Totp::parse(TOTP_SECRET).expect("totp")),
-        ..host("sshable-totp")
-    };
+    let host = guarded();
     let connections = scratch.connections(&[&host], &[]);
     connections.enable(&host.id, &control).expect("signed in");
     let path = socket(&control, &host.user);
@@ -476,13 +503,15 @@ fn reconnects_after_the_master_dies() {
     assert!(path.exists());
     assert_eq!(
         terminal(&control, &host.user).as_deref(),
-        Some("sshable-totp")
+        Some(host.user.as_str())
     );
 }
 
 /// Drops every packet to 127.0.0.2:2222 until dropped.
+#[cfg(target_os = "linux")]
 struct Firewall;
 
+#[cfg(target_os = "linux")]
 const RULE: [&str; 13] = [
     "INPUT",
     "-p",
@@ -499,6 +528,7 @@ const RULE: [&str; 13] = [
     "DROP",
 ];
 
+#[cfg(target_os = "linux")]
 impl Firewall {
     fn block() -> Self {
         iptables("-I");
@@ -506,12 +536,14 @@ impl Firewall {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for Firewall {
     fn drop(&mut self) {
         iptables("-D");
     }
 }
 
+#[cfg(target_os = "linux")]
 fn iptables(action: &str) {
     let status = Command::new("sudo")
         .args(["-n", "iptables", action])
@@ -525,6 +557,7 @@ fn iptables(action: &str) {
 /// (which the watcher also runs after a sleep or a route change) finds the master unanswered,
 /// SSHable retries with backoff while the host is unreachable, and the socket comes back at the
 /// same path once the network does.
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs scripts/tests/sshd.sh"]
 fn reconnects_after_the_network_returns() {

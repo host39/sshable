@@ -40,6 +40,7 @@ use rsauth::vault::{
 };
 use zeroize::Zeroizing;
 
+use crate::folders;
 use crate::store::file::{FORMAT, Lock, StoreFile, sibling, write_atomic};
 use crate::store::pin::Pins;
 use crate::store::rotate::Rotation;
@@ -106,15 +107,9 @@ impl Open {
 }
 
 impl Store {
-    /// `$XDG_DATA_HOME/sshable/store.sshable`, or `~/.local/share/sshable/store.sshable`.
+    /// `store.sshable` in the store folder (`folders`).
     pub fn path() -> Option<PathBuf> {
-        let base = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
-            })?;
-        Some(base.join("sshable/store.sshable"))
+        Some(folders::data()?.join("store.sshable"))
     }
 
     /// Creates an empty store at `path` that opens with `password`, and leaves it unlocked.

@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/macOS-schema.json",
+  "identifier": "default",
+  "description": "macOS: the shared commands, the core window and event permissions, and Start at Login, for the main window and the quick secret picker.",
+  "windows": ["main", "picker"],
+  "permissions": ["core:default", "autostart:default"],
+  "platforms": ["macOS"]
+}

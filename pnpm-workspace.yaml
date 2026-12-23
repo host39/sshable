@@ -1,5 +1,6 @@
 packages:
   - apps/dap
+  - apps/dmg
   - apps/web
 
 catalog:

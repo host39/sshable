@@ -54,6 +54,12 @@ importers:
         specifier: ^2.13.0
         version: 2.13.0
 
+  apps/dmg:
+    devDependencies:
+      '@tauri-apps/cli':
+        specifier: ^2.13.0
+        version: 2.13.0
+
   apps/web:
     dependencies:
       '@tailwindcss/postcss':

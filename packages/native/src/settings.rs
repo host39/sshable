@@ -1,5 +1,5 @@
-//! Per-machine settings (ADR-002): a plain JSON file under `$XDG_CONFIG_HOME/sshable/`, outside
-//! the encrypted store, so they need no unlocking and do not travel with it. They hold no host data.
+//! Per-machine settings (ADR-002): a plain JSON file in the settings
+//! folder (`folders`), outside the encrypted store, so they need no unlocking and do not travel with it. They hold no host data.
 
 use std::fs;
 use std::io;
@@ -9,6 +9,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::control::ControlPath;
+use crate::folders;
 use crate::store::Store;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,13 +87,9 @@ impl Settings {
     /// The shortest and longest clipboard times the window accepts.
     pub const CLIPBOARD_RANGE: std::ops::RangeInclusive<u32> = 5..=600;
 
-    /// `$XDG_CONFIG_HOME/sshable/settings.json`, or `~/.config/sshable/settings.json`.
+    /// `settings.json` in the settings folder (`folders`).
     pub fn path() -> Option<PathBuf> {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-        Some(base.join("sshable/settings.json"))
+        Some(folders::config()?.join("settings.json"))
     }
 
     /// Reads the settings, or the defaults when the file does not exist yet.
