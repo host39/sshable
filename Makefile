@@ -17,7 +17,7 @@ help:
 	@echo "  check          Format, lint, type-check, test, and check dependency boundaries"
 	@echo "  build          The packages of this system: deb on Linux, dmg on macOS"
 	@echo "  deb            The Linux .deb and AppImage into target/release/bundle/"
-	@echo "  dmg            The macOS disk image into target/universal-apple-darwin/release/bundle/dmg/"
+	@echo "  dmg            The macOS disk image into target/aarch64-apple-darwin/release/bundle/dmg/"
 	@echo "  clean          Wipe build output and dependencies"
 	@echo "On Linux the Rust targets need WebKitGTK (apps/dap/README.md)."
 
@@ -72,10 +72,10 @@ deb:
 	pnpm --filter @sshable/web build
 	pnpm --filter @sshable/dap tauri build
 
-# For Apple silicon and Intel; needs both Rust targets (apps/dmg/README.md).
+# For Apple silicon only (apps/dmg/README.md).
 dmg:
 	pnpm --filter @sshable/web build
-	pnpm --filter @sshable/dmg tauri build --target universal-apple-darwin
+	pnpm --filter @sshable/dmg tauri build --target aarch64-apple-darwin
 
 clean:
 	cargo clean

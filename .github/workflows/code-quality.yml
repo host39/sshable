@@ -172,7 +172,7 @@ jobs:
     name: macOS
     needs: scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.rust == 'true') }}
-    runs-on: macos-15-intel
+    runs-on: macos-latest
     timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: always

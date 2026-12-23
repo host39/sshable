@@ -398,10 +398,8 @@ fn failures_say_why_and_leave_the_host_off() {
 
 #[cfg(target_os = "linux")]
 const SOFTHSM: &str = "/usr/lib/softhsm/libsofthsm2.so";
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(target_os = "macos")]
 const SOFTHSM: &str = "/opt/homebrew/lib/softhsm/libsofthsm2.so";
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-const SOFTHSM: &str = "/usr/local/lib/softhsm/libsofthsm2.so";
 const TOKEN_PUBLIC: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBBbLVS4cArK1+KPjs7PQmkYiymwFoFHr8PXroWR3oHvIpsJtt3EIr7DcOlqMc/yLC0R9PTOHvoexx1Em85zA2Xo=";
 
 fn token(pin: Option<&str>) -> Key {
