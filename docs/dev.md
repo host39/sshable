@@ -38,5 +38,5 @@ CI (`.github/workflows/code-quality.yml`) skips what a change cannot affect (`sc
 | API server (`apps/api`), HTTP contracts (`packages/contracts`), middleware, logger crate | Not applicable: no server |
 | PostgreSQL, `packages/core` and `packages/database`, migrations, seed, Docker Compose | Not applicable: the store is one encrypted local file (#11) |
 | Bruno API tests, OpenAPI, environment files | Not applicable: no HTTP API |
-| Android (`apps/apk`) and iOS (`apps/ios`) shells | Not applicable: Linux and macOS only |
+| Android shell (`apps/apk`) | Not applicable: Linux and macOS only |
 | RSAuth accounts | Not applicable: no accounts; the store may reuse RSAuth's offline vault (#11) |
