@@ -11,7 +11,7 @@
 
 </div>
 
-SSHable is a small local app that remembers how to sign in to every machine in a homelab and keeps an SSH connection open for each host you switch on, so `ssh` in the terminal goes through without a password, code or key. All credentials live in one strongly encrypted file on your own computer that you can copy to another machine. There is no server. Linux comes first, then macOS.
+SSHable is a small local app that remembers how to sign in to every machine in a homelab and keeps an SSH connection open for each host you switch on, so `ssh` in the terminal goes through without a password, code or key. All credentials live in one strongly encrypted file on your own computer that you can copy to another machine. There is no server. It runs on Linux and macOS.
 
 - [Idea](docs/product/idea.md)
 - [Requirements](docs/product/requirements.md)
@@ -27,7 +27,9 @@ SSHable is a small local app that remembers how to sign in to every machine in a
 
 ## Install
 
-Each [GitHub release](https://github.com/host39/sshable/releases) carries a `.deb` and an AppImage for x86-64 Linux, built by GitHub Actions and not signed. `SHA256SUMS.txt` lists their checksums.
+Each [GitHub release](https://github.com/host39/sshable/releases) carries a `.deb` and an AppImage for x86-64 Linux and a disk image for macOS, built by GitHub Actions and not signed. `SHA256SUMS.txt` lists their checksums.
+
+### Linux
 
 ```sh
 sudo apt install ./SSHable_*_amd64.deb   # Debian, Ubuntu 22.04 and newer
@@ -44,6 +46,16 @@ chmod +x SSHable_*.AppImage && ./SSHable_*.AppImage
 | A udev rule for security keys | Unlocking and signing in with a FIDO2 key ([security keys](docs/security-keys.md)). systemd and `libfido2-1` ship it |
 
 Start at Login is off by default. Turning it on writes an XDG autostart entry (`~/.config/autostart/SSHable.desktop`) that starts SSHable with its window hidden.
+
+### macOS
+
+macOS 13.3 or newer, on Apple silicon or Intel. Open the `.dmg` and drag SSHable to Applications. The app has no Apple developer signature, so macOS stops the first start: open System Settings, Privacy & Security, and choose Open Anyway next to SSHable, or allow it in a terminal:
+
+```sh
+xattr -d com.apple.quarantine /Applications/SSHable.app
+```
+
+SSHable then sits in the menu bar, with no Dock icon. It uses the `ssh` that comes with macOS. Start at Login, off by default, writes a launch agent (`~/Library/LaunchAgents/SSHable.plist`).
 
 ## License
 

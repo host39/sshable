@@ -36,7 +36,7 @@ When RSAuth ships its own client, SSHable can swap `StoreKey` without a store fo
 ### Negative
 
 - SSHable maintains a protocol client. A software key and python-fido2 agree with it, but **no physical key has been tried yet**: quirks of real firmware are unknown.
-- macOS (#23) needs its own transport.
+- macOS needs its own transport ([ADR-004](./004-macos.md)).
 
 ## Alternatives Considered
 

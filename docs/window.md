@@ -1,6 +1,6 @@
 # Window and Tray
 
-SSHable is a small window and a tray icon, not a full-screen app (#19). The window is the `apps/web` build in the Tauri shell; `packages/native/src/app/` answers its commands and `apps/dap/src/tray.rs` keeps the tray current. Screenshots of every screen are in #19.
+SSHable is a small window and a tray icon, not a full-screen app (#19). The window is the `apps/web` build in the Tauri shell; `packages/native/src/app/` answers its commands and `packages/native/src/shell/tray.rs` keeps the tray current. Screenshots of every screen are in #19.
 
 ## Screens
 
@@ -36,6 +36,8 @@ A switch turns a host on through [connections](connections.md) and remembers it 
 | Menu | Show SSHable, one check item per host (`NAS (Connected)`) to turn it on and off, Lock (Unlock while locked, which opens the window), Quit |
 
 While locked the menu lists no hosts. The tray reads the states once a second and rebuilds the menu only when something changed. Closing the window hides it, and enabled hosts stay connected; Quit closes every connection. On a desktop that shows no tray icons (GNOME without the AppIndicator extension), starting SSHable again shows the window. Only when the tray cannot be made at all does closing the window quit.
+
+On macOS the icon sits in the menu bar and SSHable has no Dock icon. Opening it again from the Finder shows the window. After the picker closes, SSHable hides as a whole, so the keyboard goes back to the app in front before.
 
 ## What Reaches the Web View
 

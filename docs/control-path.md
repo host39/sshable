@@ -6,7 +6,7 @@ Each enabled host keeps an OpenSSH control socket open ([ADR-001](adr/001-connec
 
 | Setting | Default | Where |
 | --- | --- | --- |
-| `controlPath` | `~/.ssh/sockets/%C` | `$XDG_CONFIG_HOME/sshable/settings.json` (or `~/.config/sshable/settings.json`), a per-machine file outside the encrypted store ([ADR-002](adr/002-encrypted-store.md)) |
+| `controlPath` | `~/.ssh/sockets/%C` | `$XDG_CONFIG_HOME/sshable/settings.json` (or `~/.config/sshable/settings.json`; on macOS `~/Library/Application Support/SSHable/settings.json`), a per-machine file outside the encrypted store ([ADR-002](adr/002-encrypted-store.md)) |
 
 One pattern serves every host. A host has no override of its own until a host needs one.
 
@@ -40,5 +40,5 @@ Then connect with the host, port and user stored in SSHable, for example `ssh -p
 - OpenSSH expands the pattern: SSHable asks `ssh -G` with the master's options, so the path always matches what a terminal `ssh` computes.
 - The socket folder is created with mode `0700` when missing. A folder that belongs to another user or that the group or others can write to is refused.
 - Before a master starts, a socket that no master answers on (`ssh -O check`) is removed, such as one left by a crash. Disabling a host or quitting removes its socket after the master stops. Anything at the path that is not a socket is left alone and reported.
-- A Unix socket path holds at most 107 bytes on Linux, and the master first listens on the path plus 17 characters. SSHable warns when the expanded path is too long; choose a shorter pattern then, such as `/run/user/<uid>/ssh/%C`.
+- A Unix socket path holds at most 107 bytes on Linux and 103 on macOS, and the master first listens on the path plus 17 characters. SSHable warns when the expanded path is too long; choose a shorter pattern then, such as `/run/user/<uid>/ssh/%C`.
 - Nothing but the socket is written to the folder: no secret, key or host file.

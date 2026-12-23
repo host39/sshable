@@ -20,7 +20,7 @@ A watcher thread looks at every enabled host once a second (#18):
 | Sign | What SSHable does |
 | --- | --- |
 | The master exits: a server restart, a crash, or its keep-alives giving up (`ServerAliveInterval=15`, `ServerAliveCountMax=3`, about 45 seconds of silence) | Removes the old socket and signs in again at the same path |
-| The machine woke from sleep (the wall clock ran ahead of the monotonic clock), or the routes and addresses in `/proc/net` changed (another network, a VPN) | Runs `true` on each host through its socket. No answer in 10 seconds means the link is dead: the master is stopped and SSHable signs in again. Waiting hosts retry at once |
+| The machine woke from sleep (the wall clock ran ahead of the monotonic clock), or the network changed: the routes and addresses in `/proc/net` on Linux, the interfaces' addresses on macOS (another network, a VPN) | Runs `true` on each host through its socket. No answer in 10 seconds means the link is dead: the master is stopped and SSHable signs in again. Waiting hosts retry at once |
 | `Connections::check`, called after an unlock, a host edit or Retry | Same as a wake, and the failure count starts again |
 
 Each reconnect reads the host from the unlocked store again, so an edited password is used. After a TOTP sign-in SSHable waits for the next code period, since servers often refuse a code they have seen.
@@ -47,7 +47,7 @@ The socket path never changes, so a terminal's `ssh` works again as soon as the 
 | PKCS#11 token | `PKCS11Provider`; the PIN answers the `Enter PIN for` prompt |
 | Host keys | `KnownHostsCommand` returns the pinned keys; `known_hosts` files are never read or written |
 
-The helper is the SSHable binary itself: started by `ssh` with `SSHABLE_BROKER` set, it forwards the prompt to the running app over `broker.sock` in `$XDG_RUNTIME_DIR/sshable` (folder `0700`) and prints the answer. The app answers only processes of the same user whose parent or grandparent is a master it started, and the agent answers only its own master. The child environment carries the socket path and nothing else: `DISPLAY`, `WAYLAND_DISPLAY` and `SSH_AUTH_SOCK` are removed.
+The helper is the SSHable binary itself: started by `ssh` with `SSHABLE_BROKER` set, it forwards the prompt to the running app over `broker.sock` in `$XDG_RUNTIME_DIR/sshable` (`~/.ssh/sshable` on macOS, folder `0700`) and prints the answer. The app answers only processes of the same user whose parent or grandparent is a master it started, and the agent answers only its own master. The child environment carries the socket path and nothing else: `DISPLAY`, `WAYLAND_DISPLAY` and `SSH_AUTH_SOCK` are removed.
 
 Prompts are matched by their words after the `(user@host)` part `ssh` adds, never by their order. Each secret is given once per sign-in: a second password or code prompt means the first answer was wrong, and SSHable stops instead of retrying into a lockout. Passphrase, new password and host key questions are always refused.
 
@@ -81,3 +81,5 @@ cargo test -p sshable-dap --test connect -- --ignored
 ```
 
 The script adds users and a PAM service, so run it only on a disposable machine or CI runner. CI runs both steps.
+
+On macOS `scripts/tests/sshd-macos.sh` takes its place, with macOS's own `ssh` and `sshd`. TOTP and the cut-off network are tested only on Linux: Apple's `sshd` loads no third-party code module for TOTP, and the network test needs `iptables`.

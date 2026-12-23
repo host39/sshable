@@ -2,15 +2,15 @@
 
 Before starting a substantial task, check the current [DotMCP development working agreement](https://github.com/atb00ker/dotmcp/blob/main/development/CLAUDE.md) and its linked rules and skills on the default branch. Follow the guidance relevant to the task alongside the user’s latest instructions and this repository’s instructions. If DotMCP is unavailable, use the owner’s reviewed brief and local guidance, and report the access limitation.
 
-SSHable: a small local Linux app (macOS later) that stores homelab SSH credentials in one encrypted file and keeps an OpenSSH control socket open for each enabled host, so `ssh` in the terminal needs no password. No server, no account, no telemetry. A Tauri 2 shell around a Rsbuild/React list window, started from the RustInit template ([docs/dev.md](docs/dev.md) says what applies). Product: [requirements](docs/product/requirements.md). Roadmap: the [GitHub issues](https://github.com/host39/sshable/issues).
+SSHable: a small local app for Linux and macOS that stores homelab SSH credentials in one encrypted file and keeps an OpenSSH control socket open for each enabled host, so `ssh` in the terminal needs no password. No server, no account, no telemetry. A Tauri 2 shell for each system around a Rsbuild/React list window, started from the RustInit template ([docs/dev.md](docs/dev.md) says what applies). Product: [requirements](docs/product/requirements.md). Roadmap: the [GitHub issues](https://github.com/host39/sshable/issues).
 
 ## Workspace
 
 | Area | Local guidance |
 | --- | --- |
 | Layers and dependencies | [Package map](docs/dev.md#layout), [shared template parts](docs/dev.md#shared-template) and [boundary checks](boundaries.config.mjs) |
-| Connections and store | [Connection engine](docs/adr/001-connection-engine.md), [encrypted store](docs/adr/002-encrypted-store.md) and [security key client](docs/adr/003-security-key-client.md) |
-| Desktop and web | [Desktop app](apps/dap/README.md), [shared Rust](packages/native/README.md) and [window](docs/window.md) |
+| Connections and store | [Connection engine](docs/adr/001-connection-engine.md), [encrypted store](docs/adr/002-encrypted-store.md), [security key client](docs/adr/003-security-key-client.md) and [macOS](docs/adr/004-macos.md) |
+| Desktop and web | [Linux app](apps/dap/README.md), [macOS app](apps/dmg/README.md), [shared Rust](packages/native/README.md) and [window](docs/window.md) |
 | Logs and errors | [Structured logging](.claude/rules/structured-logging.md) |
 | Web and assets | [Page titles](.claude/rules/document-titles.md), [shared styles](.claude/rules/shared-css-styles.md), [illustrations](.claude/skills/undraw-illustrations/SKILL.md) and [brand assets](.claude/skills/brand-kit/SKILL.md) |
 | Maintenance | [Version files](.claude/skills/version-bump/SKILL.md) and [dependency updates](docs/dependency-updates.md) |
@@ -19,7 +19,7 @@ The [package map](docs/dev.md#layout) describes the checkout. Read applicable [p
 
 ## Local Checks
 
-Select checks using [DotMCP's verification guidance](https://github.com/atb00ker/dotmcp/blob/main/development/skills/run-checks/SKILL.md) and the repository's [CI path selection](scripts/ci-scope.sh). Run commands from the workspace root. Every Rust command needs WebKitGTK ([setup](apps/dap/README.md#linux-setup)). If something a check needs is not installed (WebKitGTK, a desktop session), say so instead of skipping it silently.
+Select checks using [DotMCP's verification guidance](https://github.com/atb00ker/dotmcp/blob/main/development/skills/run-checks/SKILL.md) and the repository's [CI path selection](scripts/ci-scope.sh). Run commands from the workspace root. On Linux every Rust command needs WebKitGTK ([setup](apps/dap/README.md#linux-setup)). If something a check needs is not installed (WebKitGTK, a desktop session), say so instead of skipping it silently.
 
 | Change | Commands |
 | --- | --- |
@@ -38,6 +38,7 @@ After a Biome upgrade, run `pnpm biome migrate --write` if fields are deprecated
 - Local only: no server, account, sync or telemetry, and no network traffic except SSH to the person's own hosts. No HTTP clients, servers or databases in the crates (`pnpm boundaries`), no remote origins in the Content Security Policy (`apps/dap/tests/config.rs`), no web fonts or CDNs.
 - Secrets (passwords, TOTP secrets, keys, passphrases, quick secrets) live only in the encrypted store and in memory while unlocked. Never in logs, process arguments, child environments, temporary files or plain files (`structured-logging`).
 - `apps/` holds only runnable apps; shared code lives in `packages/`, and packages never depend on apps (`pnpm boundaries`). Tauri apps keep their files at the folder root: no `src-tauri`.
+- Unsafe code stays in `packages/macos`; every other crate forbids it. Code for one system goes behind `cfg(target_os)`, and CI checks both.
 - Log with `tracing` macros and dotted keys; no `println!` / `eprintln!` / `dbg!` (Clippy denies them) and no `console.*` outside `apps/web/src/logging.ts` (Biome denies it).
 - TypeScript uses alias imports only (no `./` or `../`); Rust uses `crate::` paths (no `super::` outside test modules).
 - No backward compatibility before `1.0.0` ([DotMCP compatibility](https://github.com/atb00ker/dotmcp/blob/main/development/rules/COMPATIBILITY.md)): no shims, fallbacks or old store format readers.
