@@ -316,9 +316,10 @@ mod tests {
         }
     }
 
-    /// A fresh directory under the system temp folder for one test.
+    /// A fresh directory for one test. In `/tmp`, because the temp folder of a macOS user is too deep
+    /// for a socket.
     fn scratch(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("sshable-{name}-{}", std::process::id()));
+        let path = Path::new("/tmp").join(format!("sshable-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         path
     }
@@ -328,7 +329,7 @@ mod tests {
         String::from_utf8(output.stdout)
             .expect("utf-8")
             .trim()
-            .to_lowercase()
+            .to_owned()
     }
 
     fn sha1(input: &str) -> String {

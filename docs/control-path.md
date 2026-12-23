@@ -35,6 +35,8 @@ Host *
 
 Then connect with the host, port and user stored in SSHable, for example `ssh -p 2222 alice@example.org`. `%C` hashes those three values, so a different host name for the same machine (an alias that resolves elsewhere, or an IP address instead of the name) gets a different socket and signs in on its own.
 
+`%C` also hashes this computer's own name. A Mac without a fixed host name can take one from the network it joins, and an open socket is then not found until the host is enabled again. Set a fixed name with `sudo scutil --set HostName <name>`, or use a pattern without `%C`, such as `~/.ssh/sockets/%r@%h:%p`.
+
 ## Socket Handling
 
 - OpenSSH expands the pattern: SSHable asks `ssh -G` with the master's options, so the path always matches what a terminal `ssh` computes.
