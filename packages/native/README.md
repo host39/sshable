@@ -1,6 +1,6 @@
 # SSHable: Native
 
-Shared Rust for the desktop apps in `apps/dap` (Linux) and `apps/dmg` (macOS). Each app holds its configuration and calls `run`.
+Shared Rust for the desktop apps in `apps/dca` (Linux) and `apps/dmg` (macOS). Each app holds its configuration and calls `run`.
 
 | Part | Where |
 | --- | --- |

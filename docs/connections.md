@@ -73,11 +73,11 @@ A failed sign-in leaves the host off and no socket behind. Logs name the host by
 
 ## Live Tests
 
-`apps/dap/tests/connect.rs` signs in to a real `sshd` with the SSHable binary as the helper: password, password plus TOTP, a key with a passphrase, a SoftHSM PKCS#11 token, FIDO2 keys on a software security key, Test Connection, quitting and the failures above. The reconnect tests kill the master, cut `127.0.0.2:2222` off with an `iptables` rule (`sudo -n`) and drop a connection while the store is locked, and check that the socket comes back at the same path. Each test checks that a terminal `ssh` runs a command through the socket with no prompt, and that no secret appears in a file, a process argument or a child environment.
+`apps/dca/tests/connect.rs` signs in to a real `sshd` with the SSHable binary as the helper: password, password plus TOTP, a key with a passphrase, a SoftHSM PKCS#11 token, FIDO2 keys on a software security key, Test Connection, quitting and the failures above. The reconnect tests kill the master, cut `127.0.0.2:2222` off with an `iptables` rule (`sudo -n`) and drop a connection while the store is locked, and check that the socket comes back at the same path. Each test checks that a terminal `ssh` runs a command through the socket with no prompt, and that no secret appears in a file, a process argument or a child environment.
 
 ```sh
 sudo bash scripts/tests/sshd.sh   # throwaway users and an sshd on 127.0.0.1:2222
-cargo test -p sshable-dap --test connect -- --ignored
+cargo test -p sshable-dca --test connect -- --ignored
 ```
 
 The script adds users and a PAM service, so run it only on a disposable machine or CI runner. CI runs both steps.

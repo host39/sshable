@@ -165,20 +165,20 @@ jobs:
         run: sudo bash scripts/tests/sshd.sh
 
       - name: Run connection tests
-        run: cargo test --locked -p sshable-dap --test connect -- --ignored
+        run: cargo test --locked -p sshable-dca --test connect -- --ignored
 
-  # The same crates on macOS (#23): only a Mac compiles and runs the macOS halves.
+  # The same crates on macOS (#23): only a Mac compiles and runs the macOS halves. Off until the
+  # repository variable ENABLE_DMG is `true` (apps/dmg/README.md).
   macos:
     name: macOS on ${{ matrix.image }}
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.rust == 'true') }}
+    if: ${{ !cancelled() && vars.ENABLE_DMG == 'true' && (needs.scope.result != 'success' || needs.scope.outputs.rust == 'true') }}
     runs-on: ${{ matrix.image }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        # Intel is off until the repository variable INTEL_MACS is `true` (apps/dmg/README.md).
-        image: ${{ fromJSON(vars.INTEL_MACS == 'true' && '["macos-latest", "macos-15-intel"]' || '["macos-latest"]') }}
+        image: [macos-latest, macos-15-intel]
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -213,7 +213,7 @@ jobs:
           sudo bash scripts/tests/sshd-macos.sh
 
       - name: Run connection tests
-        run: cargo test --locked -p sshable-dap --test connect -- --ignored
+        run: cargo test --locked -p sshable-dca --test connect -- --ignored
 
       - name: Show the sshd log
         if: failure()

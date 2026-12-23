@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The macOS side of `sshd.sh`: a throwaway sshd on 127.0.0.1:2222 for the connection tests
-# (`apps/dap/tests/connect.rs`). Run as root on a disposable machine or CI runner: it adds users.
+# (`apps/dca/tests/connect.rs`). Run as root on a disposable machine or CI runner: it adds users.
 #
 #   sshable-pw    password (keyboard-interactive, through macOS's own PAM service)
 #   sshable-key   the passphrase-protected test key in packages/native/tests/fixtures

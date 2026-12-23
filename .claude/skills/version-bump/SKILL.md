@@ -18,8 +18,8 @@ One version covers the whole repository. Change all of these together, in one co
 | `Cargo.toml` | `[workspace.package] version` (every workspace crate inherits it) |
 | `Cargo.lock` | Refreshed by `cargo check --workspace` after the change above; commit it |
 | `package.json` | `"version"` of the root workspace package |
-| `apps/dap/tauri.conf.json`, `apps/dmg/tauri.conf.json` | `"version"` of the desktop apps (shown in the packages) |
-| `apps/web/package.json`, `apps/dap/package.json`, `apps/dmg/package.json` | `"version"`, only for packages the project publishes; private workspace packages may stay at `0.0.0` |
+| `apps/dca/tauri.conf.json`, `apps/dmg/tauri.conf.json` | `"version"` of the desktop apps (shown in the packages) |
+| `apps/web/package.json`, `apps/dca/package.json`, `apps/dmg/package.json` | `"version"`, only for packages the project publishes; private workspace packages may stay at `0.0.0` |
 | `CHANGELOG.md` | Rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and add a fresh empty `## [Unreleased]` above it; update the compare links at the bottom if the file has them |
 | `README.md`, `docs/` | Any place that names the current version, such as an example image tag |
 

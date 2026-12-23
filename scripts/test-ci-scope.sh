@@ -22,7 +22,7 @@ expect() {
   fi
 }
 
-mkdir -p apps/dap apps/dmg packages/macos apps/web/src packages/native scripts/tests
+mkdir -p apps/dca apps/dmg packages/macos apps/web/src packages/native scripts/tests
 touch README.md
 commit
 base=$(git rev-parse HEAD)
@@ -30,10 +30,10 @@ full='true true true'
 expect workflow_dispatch "$base" "$full"
 expect push invalid "$full"
 expect pull_request "$base" "$full"
-touch apps/dap/main.rs
+touch apps/dca/main.rs
 commit
 expect pull_request "$base" 'true false false'
-git mv apps/dap/main.rs apps/web/src/page.tsx
+git mv apps/dca/main.rs apps/web/src/page.tsx
 commit
 expect push HEAD "$full"
 expect push "$(git rev-parse HEAD^)" 'true true false'
@@ -46,7 +46,7 @@ expect push "$(git rev-parse HEAD^)" 'true false false'
 touch apps/dmg/main.rs packages/macos/lib.rs
 commit
 expect push "$(git rev-parse HEAD^)" 'true false false'
-touch apps/dap/package.json
+touch apps/dca/package.json
 commit
 expect push "$(git rev-parse HEAD^)" 'true true false'
 touch scripts/tests/sshd.sh

@@ -3,7 +3,7 @@
 .DEFAULT_GOAL := help
 
 # The app folder of this system.
-APP := $(if $(filter Darwin,$(shell uname -s)),dmg,dap)
+APP := $(if $(filter Darwin,$(shell uname -s)),dmg,dca)
 
 help:
 	@echo "Targets:"
@@ -19,7 +19,7 @@ help:
 	@echo "  deb            The Linux .deb and AppImage into target/release/bundle/"
 	@echo "  dmg            The macOS disk image into target/$(DMG_TARGET)/release/bundle/dmg/"
 	@echo "  clean          Wipe build output and dependencies"
-	@echo "On Linux the Rust targets need WebKitGTK (apps/dap/README.md)."
+	@echo "On Linux the Rust targets need WebKitGTK (apps/dca/README.md)."
 
 install:
 	pnpm install
@@ -70,9 +70,9 @@ build: $(if $(filter dmg,$(APP)),dmg,deb)
 
 deb:
 	pnpm --filter @sshable/web build
-	pnpm --filter @sshable/dap tauri build
+	pnpm --filter @sshable/dca tauri build
 
-# Apple silicon only for now; `DMG_TARGET=universal-apple-darwin` adds Intel (apps/dmg/README.md).
+# For Apple silicon; `DMG_TARGET=universal-apple-darwin` adds Intel (apps/dmg/README.md).
 DMG_TARGET ?= aarch64-apple-darwin
 dmg:
 	pnpm --filter @sshable/web build

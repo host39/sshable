@@ -27,7 +27,7 @@ SSHable is a small local app that remembers how to sign in to every machine in a
 
 ## Install
 
-Each [GitHub release](https://github.com/host39/sshable/releases) carries a `.deb` and an AppImage for x86-64 Linux and a disk image for macOS, built by GitHub Actions and not signed. `SHA256SUMS.txt` lists their checksums.
+Each [GitHub release](https://github.com/host39/sshable/releases) carries a `.deb` and an AppImage for x86-64 Linux, built by GitHub Actions and not signed. A disk image for macOS follows with a later release. `SHA256SUMS.txt` lists their checksums.
 
 ### Linux
 
@@ -49,7 +49,7 @@ Start at Login is off by default. Turning it on writes an XDG autostart entry (`
 
 ### macOS
 
-macOS 13.3 or newer, on Apple silicon. Intel Macs follow with a later release. Open the `.dmg` and drag SSHable to Applications. The app has no Apple developer signature, so macOS stops the first start: open System Settings, Privacy & Security, and choose Open Anyway next to SSHable, or allow it in a terminal:
+macOS 13.3 or newer, on Apple silicon or Intel, once a release carries the disk image. Open the `.dmg` and drag SSHable to Applications. The app has no Apple developer signature, so macOS stops the first start: open System Settings, Privacy & Security, and choose Open Anyway next to SSHable, or allow it in a terminal:
 
 ```sh
 xattr -d com.apple.quarantine /Applications/SSHable.app

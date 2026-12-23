@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/dap", "apps/dmg", "packages/macos", "packages/native"]
+members = ["apps/dca", "apps/dmg", "packages/macos", "packages/native"]
 
 [workspace.package]
 version = "0.0.0"
@@ -58,7 +58,7 @@ tauri-build = { version = "2.8.0", features = [] }
 tauri-plugin-autostart = "2.7.0"
 # File pickers for Open Store, Export Store and key files, shown from Rust so the web view never names a path.
 tauri-plugin-dialog = "2.9.0"
-# The quick secret shortcuts on X11 (#26); Wayland uses the desktop portal (`apps/dap`).
+# The quick secret shortcuts on X11 (#26); Wayland uses the desktop portal (`apps/dca`).
 tauri-plugin-global-shortcut = "2.4.1"
 tauri-plugin-single-instance = "2.5.5"
 tracing = "0.1"

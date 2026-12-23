@@ -8,7 +8,7 @@ license.workspace = true
 description = "Shared Rust for the SSHable desktop apps: app setup, settings, control sockets, connections and the encrypted store"
 
 [features]
-# The software security key of the tests, for `apps/dap` too. Never in a build people run.
+# The software security key of the tests, for `apps/dca` too. Never in a build people run.
 testing = ["dep:ed25519-dalek"]
 
 [dependencies]

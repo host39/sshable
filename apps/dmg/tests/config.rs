@@ -11,7 +11,7 @@ fn read(path: &str) -> Value {
 #[test]
 fn differs_from_linux_only_in_packaging_and_spaces() {
     let mut mac = read("tauri.conf.json");
-    let mut linux = read("../dap/tauri.conf.json");
+    let mut linux = read("../dca/tauri.conf.json");
     // The picker opens on the space the person works in.
     let spaces = mac["app"]["windows"][1]
         .as_object_mut()
