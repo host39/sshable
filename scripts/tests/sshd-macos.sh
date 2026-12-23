@@ -52,7 +52,10 @@ rm -f "${copy}"
 # In /tmp, because root's own temp folder is closed to them.
 copy="$(mktemp /tmp/sshable.XXXXXX)"
 install -m 600 -o "${owner}" "${fixtures}/p256-token.pem" "${copy}"
-as_owner=(sudo -u "${owner}" /opt/homebrew/bin/softhsm2-util)
+# Homebrew's folder differs between Apple silicon and Intel.
+softhsm=/opt/homebrew/bin/softhsm2-util
+[[ -x ${softhsm} ]] || softhsm=/usr/local/bin/softhsm2-util
+as_owner=(sudo -u "${owner}" "${softhsm}")
 "${as_owner[@]}" --init-token --free --label sshable-test --pin 1234 --so-pin 12345678 >/dev/null
 "${as_owner[@]}" --import "${copy}" --token sshable-test --label sshable --id 01 --pin 1234 >/dev/null
 rm -f "${copy}"
