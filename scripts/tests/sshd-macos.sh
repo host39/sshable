@@ -5,7 +5,8 @@
 #   sshable-pw    password (keyboard-interactive, through macOS's own PAM service)
 #   sshable-key   the passphrase-protected test key in packages/native/tests/fixtures
 #   sshable-sk    the FIDO2 test keys in packages/native/tests/fixtures, one of them only with its PIN
-#   sshable-token the P-256 test key the tests import into a SoftHSM token (PKCS#11)
+#   sshable-token a new RSA key in a SoftHSM token (PKCS#11): the `ssh` of macOS 15 fails to sign with
+#                 a P-256 one ("error in libcrypto")
 #
 # There is no TOTP user: sshd on Apple silicon loads only PAM modules built for Apple's own binaries.
 # Needs `brew install softhsm`. Stop it with `kill "$(cat /var/run/sshable-sshd.pid)"`.
@@ -44,14 +45,15 @@ copy="$(mktemp)"
 install -m 600 "${fixtures}/ed25519-passphrase" "${copy}"
 ssh-keygen -y -P "open sesame" -f "${copy}" | authorize sshable-key
 authorize sshable-sk <"${fixtures}/security-keys.pub"
-openssl pkey -in "${fixtures}/p256-token.pem" -out "${copy}"
-ssh-keygen -y -f "${copy}" | authorize sshable-token
 rm -f "${copy}"
 
-# The token "sshable-test" (PIN 1234) with the P-256 test key, for the user who ran sudo.
-# In /tmp, because root's own temp folder is closed to them.
+# The token "sshable-test" (PIN 1234), for the user who ran sudo. Its key goes through /tmp, because
+# root's own temp folder is closed to them.
 copy="$(mktemp /tmp/sshable.XXXXXX)"
-install -m 600 -o "${owner}" "${fixtures}/p256-token.pem" "${copy}"
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "${copy}" 2>/dev/null
+chmod 600 "${copy}"
+ssh-keygen -y -f "${copy}" | authorize sshable-token
+chown "${owner}" "${copy}"
 # Homebrew's folder differs between Apple silicon and Intel.
 softhsm=/opt/homebrew/bin/softhsm2-util
 [[ -x ${softhsm} ]] || softhsm=/usr/local/bin/softhsm2-util

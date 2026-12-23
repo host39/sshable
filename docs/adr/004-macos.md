@@ -37,6 +37,7 @@ Facts checked on 2026-12-23.
 - The first start needs the person's consent in System Settings, since macOS cannot check who made the app.
 - An ad-hoc signature changes with every build, so macOS treats an update as a new app and may ask again for whatever it remembered.
 - `hidapi` compiles a C library into the macOS app, which ADR-003 avoided on Linux.
+- SSHable runs the `ssh` that comes with macOS, with its limits: the one in macOS 15 (9.9p2) cannot sign with an elliptic curve key on a PKCS#11 token (`error in libcrypto`), only with an RSA one.
 - `com.apple.screenIsLocked` is not documented. If Apple removes it, sleep and idle still lock the store.
 - Continuous integration has no person, screen lock, sleep or security key, so those paths are tested only up to the system's notification.
 
