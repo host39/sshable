@@ -22,7 +22,7 @@ expect() {
   fi
 }
 
-mkdir -p apps/dap apps/web/src packages/native scripts/tests
+mkdir -p apps/dap apps/dmg packages/macos apps/web/src packages/native scripts/tests
 touch README.md
 commit
 base=$(git rev-parse HEAD)
@@ -41,6 +41,9 @@ git rm -q apps/web/src/page.tsx
 commit
 expect push "$(git rev-parse HEAD^)" 'false true false'
 touch packages/native/lib.rs
+commit
+expect push "$(git rev-parse HEAD^)" 'true false false'
+touch apps/dmg/main.rs packages/macos/lib.rs
 commit
 expect push "$(git rev-parse HEAD^)" 'true false false'
 touch apps/dap/package.json

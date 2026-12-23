@@ -4,6 +4,7 @@
 //! at once.
 
 use std::collections::hash_map::DefaultHasher;
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant, SystemTime};
@@ -11,15 +12,6 @@ use std::time::{Duration, Instant, SystemTime};
 /// How far the wall clock may run ahead of the monotonic clock between two looks before SSHable
 /// counts it as a sleep.
 const JUMP: Duration = Duration::from_secs(5);
-
-/// The kernel's routes and addresses, with the columns that count use left out.
-const TABLES: [(&str, &[usize]); 3] = [
-    // Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT
-    ("/proc/net/route", &[4, 5]),
-    // destination prefix source prefix next-hop metric refcnt use flags device
-    ("/proc/net/ipv6_route", &[6, 7]),
-    ("/proc/net/if_inet6", &[]),
-];
 
 pub(crate) struct Watch {
     start: Instant,
@@ -41,7 +33,7 @@ impl Watch {
 
     /// Whether the machine slept or the network changed since the last call.
     pub fn moved(&mut self) -> bool {
-        // On Linux `Instant` stops while the machine sleeps; the wall clock does not.
+        // `Instant` stops while the machine sleeps; the wall clock does not.
         let gap = SystemTime::now()
             .duration_since(self.wall)
             .unwrap_or_default()
@@ -61,7 +53,18 @@ impl Watch {
     }
 }
 
+/// The kernel's routes and addresses, with the columns that count use left out.
+#[cfg(target_os = "linux")]
+const TABLES: [(&str, &[usize]); 3] = [
+    // Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT
+    ("/proc/net/route", &[4, 5]),
+    // destination prefix source prefix next-hop metric refcnt use flags device
+    ("/proc/net/ipv6_route", &[6, 7]),
+    ("/proc/net/if_inet6", &[]),
+];
+
 /// A fingerprint of the routes and addresses. Missing tables count as empty.
+#[cfg(target_os = "linux")]
 fn network() -> u64 {
     let mut hasher = DefaultHasher::new();
     for (path, skip) in TABLES {
@@ -71,6 +74,23 @@ fn network() -> u64 {
     hasher.finish()
 }
 
+/// A fingerprint of the interfaces' IP addresses. A new network or VPN brings a new address.
+#[cfg(target_os = "macos")]
+fn network() -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for interface in nix::ifaddrs::getifaddrs().into_iter().flatten() {
+        let Some(address) = interface.address else {
+            continue;
+        };
+        if address.as_sockaddr_in().is_some() || address.as_sockaddr_in6().is_some() {
+            interface.interface_name.hash(&mut hasher);
+            address.to_string().hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+#[cfg(target_os = "linux")]
 fn hash(text: &str, skip: &[usize], hasher: &mut impl Hasher) {
     for line in text.lines() {
         for (column, field) in line.split_whitespace().enumerate() {
@@ -82,7 +102,7 @@ fn hash(text: &str, skip: &[usize], hasher: &mut impl Hasher) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

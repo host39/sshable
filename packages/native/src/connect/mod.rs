@@ -13,6 +13,7 @@ mod agent;
 mod ask;
 mod broker;
 mod helper;
+mod peer;
 mod watch;
 
 pub use crate::connect::ask::Ask;
@@ -39,6 +40,7 @@ use crate::connect::helper::{BROKER, KNOWN};
 use crate::connect::watch::Watch;
 use crate::control::{ControlError, ControlPath, Target, secure};
 use crate::fido::{FidoError, SecurityKeys};
+use crate::folders;
 use crate::store::{Host, Key, KeyKind, Totp, item_id};
 
 /// How long a sign-in may take: the TCP connect (`ConnectTimeout`), the prompts and slow PAM.
@@ -289,12 +291,9 @@ impl fmt::Debug for Login {
 }
 
 impl Connections {
-    /// `$XDG_RUNTIME_DIR/sshable`, where the broker and agent sockets live.
+    /// Where the broker and agent sockets live (`folders`).
     pub fn runtime() -> Option<PathBuf> {
-        std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .map(|path| path.join("sshable"))
+        folders::runtime()
     }
 
     /// Readies `runtime` (created `0700`, refused when others can write to it), starts the broker

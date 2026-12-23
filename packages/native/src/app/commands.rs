@@ -70,6 +70,7 @@ pub fn pick<R: Runtime>(app: &AppHandle<R>) {
     let Some(window) = app.get_webview_window(PICKER) else {
         return;
     };
+    crate::reveal(app);
     let shown = window
         .center()
         .and_then(|()| window.show())
@@ -89,10 +90,20 @@ pub fn repeat<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-fn hide<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(window) = app.get_webview_window(PICKER)
-        && let Err(error) = window.hide()
-    {
+/// Hides the picker. On macOS the keyboard goes back to the app in front of it only when SSHable
+/// hides as a whole, so it does unless its window is open.
+pub fn dismiss<R: Runtime>(app: &AppHandle<R>) {
+    let hidden = app
+        .get_webview_window(PICKER)
+        .map_or(Ok(()), |window| window.hide());
+    #[cfg(target_os = "macos")]
+    let hidden = hidden.and_then(|()| {
+        let open = app
+            .get_webview_window(crate::MAIN)
+            .is_some_and(|window| window.is_visible().unwrap_or(true));
+        if open { Ok(()) } else { app.hide() }
+    });
+    if let Err(error) = hidden {
         tracing::warn!(error = %error, "native.picker.hide-failed");
     }
 }
@@ -439,11 +450,11 @@ async fn picker(handle: AppHandle) -> Result<PickerView, Failure> {
 async fn copy_secret(handle: AppHandle, host_id: String, secret_id: String) -> Result<(), Failure> {
     let hiding = handle.clone();
     run(handle, move |app| app.copy(&host_id, &secret_id)).await?;
-    hide(&hiding);
+    dismiss(&hiding);
     Ok(())
 }
 
 #[tauri::command]
 fn hide_picker(handle: AppHandle) {
-    hide(&handle);
+    dismiss(&handle);
 }

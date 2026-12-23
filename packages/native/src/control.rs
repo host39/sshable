@@ -306,6 +306,8 @@ mod tests {
 
     use std::os::unix::net::UnixListener;
 
+    use sha1::Digest;
+
     fn target() -> Target {
         Target {
             host: "example.org".to_owned(),
@@ -314,9 +316,10 @@ mod tests {
         }
     }
 
-    /// A fresh directory under the system temp folder for one test.
+    /// A fresh directory for one test. In `/tmp`, because the temp folder of a macOS user is too deep
+    /// for a socket.
     fn scratch(name: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("sshable-{name}-{}", std::process::id()));
+        let path = Path::new("/tmp").join(format!("sshable-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         path
     }
@@ -326,19 +329,11 @@ mod tests {
         String::from_utf8(output.stdout)
             .expect("utf-8")
             .trim()
-            .to_lowercase()
+            .to_owned()
     }
 
     fn sha1(input: &str) -> String {
-        let mut child = Command::new("sha1sum")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("sha1sum runs");
-        io::Write::write_all(&mut child.stdin.take().expect("stdin"), input.as_bytes())
-            .expect("write");
-        let output = child.wait_with_output().expect("sha1sum finishes");
-        String::from_utf8(output.stdout).expect("utf-8")[..40].to_owned()
+        data_encoding::HEXLOWER.encode(&sha1::Sha1::digest(input))
     }
 
     #[test]

@@ -22,6 +22,7 @@ use ssh_key::{HashAlg, PrivateKey, Signature};
 use zeroize::Zeroizing;
 
 use crate::connect::ask::Device;
+use crate::connect::peer::Peer;
 
 const FAILURE: u8 = 5;
 const REQUEST_IDENTITIES: u8 = 11;
@@ -122,10 +123,7 @@ impl Drop for Agent {
 
 /// Whether the peer is the user's own process `owner`.
 fn owned(stream: &UnixStream, owner: u32) -> bool {
-    rustix::net::sockopt::socket_peercred(stream).is_ok_and(|peer| {
-        peer.uid == rustix::process::geteuid()
-            && peer.pid.as_raw_nonzero().get().unsigned_abs() == owner
-    })
+    Peer::of(stream).is_ok_and(|peer| peer.mine() && peer.process == owner)
 }
 
 fn serve(mut stream: UnixStream, key: &Signing, stop: &Arc<AtomicBool>) -> io::Result<()> {

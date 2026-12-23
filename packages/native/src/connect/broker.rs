@@ -20,6 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use zeroize::Zeroizing;
 
+use crate::connect::peer::{Peer, parent_of};
 use crate::store::Totp;
 
 /// The longest request a helper may send: a prompt, in bytes.
@@ -151,7 +152,7 @@ impl Shared {
         }
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
-        let peer = rustix::net::sockopt::socket_peercred(&stream)?;
+        let peer = Peer::of(&stream)?;
         let mut request = Zeroizing::new(Vec::new());
         (&mut stream)
             .take(REQUEST_LIMIT)
@@ -160,14 +161,13 @@ impl Shared {
         let (kind, prompt) = request.split_once('\n').unwrap_or((&request, ""));
         let answer = {
             let mut sessions = self.sessions();
-            let pid = peer.pid.as_raw_nonzero().get().unsigned_abs();
-            let parent = parent_of(pid);
+            let parent = parent_of(peer.process);
             let master = [parent, parent.and_then(parent_of)]
                 .into_iter()
                 .flatten()
                 .find(|master| sessions.contains_key(master));
             match master {
-                Some(master) if peer.uid == rustix::process::geteuid() => sessions
+                Some(master) if peer.mine() => sessions
                     .get_mut(&master)
                     .and_then(|session| session.answer(kind, prompt)),
                 _ => {
@@ -269,14 +269,6 @@ fn question(prompt: &str) -> &str {
         Some((_, rest)) => rest.rsplit_once("'s ").map_or(prompt, |(_, rest)| rest),
         None => prompt,
     }
-}
-
-/// The parent process id from `/proc/<pid>/stat`.
-fn parent_of(pid: u32) -> Option<u32> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The command name may hold spaces and parentheses; the fields after its last `)` do not.
-    let (_, fields) = stat.rsplit_once(')')?;
-    fields.split_whitespace().nth(1)?.parse().ok()
 }
 
 fn now() -> u64 {
@@ -387,13 +379,5 @@ mod tests {
         let mut session = session();
         let known = session.answer("known", "").expect("lines");
         assert_eq!(known.as_str(), "* ssh-ed25519 AAAA\n");
-    }
-
-    #[test]
-    fn reads_the_parent_process() {
-        let me = std::process::id();
-        let expected =
-            rustix::process::getppid().map(|pid| pid.as_raw_nonzero().get().unsigned_abs());
-        assert_eq!(parent_of(me), expected);
     }
 }

@@ -1,7 +1,8 @@
 name: Release
 
-# Builds the Linux packages (#21): the .deb and the AppImage, unsigned. Every run checks that the
-# .deb installs and starts on clean Ubuntu LTS images. A published release gets both packages
+# Builds the Linux packages (#21), the .deb and the AppImage, and the macOS disk image (#23), without
+# a developer account or notarization. Every run checks that the .deb installs and starts on clean
+# Ubuntu LTS images and the app from the disk image on macOS. A published release gets all of them
 # attached; other runs keep them as workflow artifacts. Pull requests run it only when the
 # packaging changes.
 on:
@@ -11,6 +12,8 @@ on:
       - "apps/dap/tauri.conf.json"
       - "apps/dap/Cargo.toml"
       - "apps/dap/src/main.rs"
+      - "apps/dmg/**"
+      - "packages/native/src/shell/mod.rs"
   release:
     types: [published]
   workflow_dispatch:
@@ -24,7 +27,7 @@ permissions:
 
 jobs:
   build:
-    name: Build packages
+    name: Build the Linux packages
     # The oldest supported Ubuntu LTS: the AppImage runs on systems with this glibc or newer.
     runs-on: ubuntu-22.04
     timeout-minutes: 40
@@ -60,7 +63,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build the .deb and the AppImage
-        run: make build
+        run: make deb
 
       - name: Keep the packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -106,10 +109,98 @@ jobs:
           test "$code" -eq 124
           ! grep -E "native\.(app|connections)\.failed|panicked" app.log
 
+  build-macos:
+    name: Build the disk image
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      # Intel is off until the repository variable INTEL_MACS is `true` (apps/dmg/README.md).
+      DMG_TARGET: ${{ vars.INTEL_MACS == 'true' && 'universal-apple-darwin' || 'aarch64-apple-darwin' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      # No caches in the release build: a cache another run wrote could reach the packages.
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the disk image
+        run: make dmg
+
+      - name: Keep the disk image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sshable-macos
+          path: target/${{ env.DMG_TARGET }}/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  install-macos:
+    name: Install on ${{ matrix.image }}
+    needs: build-macos
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(vars.INTEL_MACS == 'true' && '["macos-26", "macos-15-intel"]' || '["macos-26"]') }}
+    steps:
+      - name: Fetch the disk image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sshable-macos
+
+      - name: Install the app
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/sshable ./*.dmg
+          cp -R /tmp/sshable/SSHable.app /Applications/
+          hdiutil detach /tmp/sshable
+          lipo -archs /Applications/SSHable.app/Contents/MacOS/sshable
+          codesign --verify --deep --strict --verbose=2 /Applications/SSHable.app
+          codesign -dvv /Applications/SSHable.app 2>&1 | tee signature.txt
+          grep -q "Signature=adhoc" signature.txt
+
+      # The app runs until stopped, logs no failure, hears the screen lock, and a second launch
+      # hands over to it. Then it quits and leaves no socket behind.
+      - name: Start the app
+        run: |
+          app=/Applications/SSHable.app/Contents/MacOS/sshable
+          "$app" > app.log 2>&1 &
+          pid=$!
+          sleep 15
+          test -S ~/.ssh/sshable/broker.sock
+          "$app" pick
+          swift -e 'import Foundation
+          DistributedNotificationCenter.default().postNotificationName(
+            .init("com.apple.screenIsLocked"), object: nil, userInfo: nil, deliverImmediately: false)'
+          sleep 3
+          cat app.log
+          kill -0 "$pid"
+          grep -q "native.store.lock-triggered.*ScreenLock" app.log
+          ! grep -E "native\.(app|connections|tray|process)\.[a-z-]*failed|panicked" app.log
+
   attach:
     name: Attach to the release
     if: github.event_name == 'release'
-    needs: install
+    needs: [install, install-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -120,11 +211,17 @@ jobs:
         with:
           name: sshable-linux
 
+      - name: Fetch the disk image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sshable-macos
+          path: dmg
+
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          sha256sum deb/*.deb appimage/*.AppImage > SHA256SUMS.txt
+          sha256sum deb/*.deb appimage/*.AppImage dmg/*.dmg > SHA256SUMS.txt
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
-            deb/*.deb appimage/*.AppImage SHA256SUMS.txt
+            deb/*.deb appimage/*.AppImage dmg/*.dmg SHA256SUMS.txt

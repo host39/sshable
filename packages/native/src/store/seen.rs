@@ -1,11 +1,12 @@
 //! The highest epoch this machine saw of each store (ADR-002), for the rollback check:
-//! `$XDG_STATE_HOME/sshable/seen.json`. Not secret: store ids and numbers only.
+//! `seen.json` in the state folder. Not secret: store ids and numbers only.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::folders;
 use crate::store::file::write_atomic;
 
 #[derive(Clone, Debug)]
@@ -18,15 +19,9 @@ impl Seen {
         Self { path: path.into() }
     }
 
-    /// `$XDG_STATE_HOME/sshable/seen.json`, or `~/.local/state/sshable/seen.json`.
+    /// `seen.json` in the state folder (`folders`).
     pub fn path() -> Option<PathBuf> {
-        let base = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
-            })?;
-        Some(base.join("sshable/seen.json"))
+        Some(folders::state()?.join("seen.json"))
     }
 
     fn load(&self) -> io::Result<BTreeMap<String, i64>> {

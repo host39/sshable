@@ -1,14 +1,15 @@
-//! The tray icon (#19): a dot on the app icon says at a glance whether an enabled host is
+//! The tray icon (#19), in the menu bar on macOS: a dot on the app icon says at a glance whether an enabled host is
 //! connected (green) or failed (red), and the menu lists the hosts to turn on and off. While the
 //! store is locked the menu lists no hosts, since their names are encrypted.
 
 use std::time::Duration;
 
-use sshable_native::{App, Glance, TrayView};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager, Wry};
+
+use crate::app::{App, Glance, TrayView};
 
 /// How often the tray reads the hosts' states.
 const REFRESH: Duration = Duration::from_secs(1);
@@ -49,14 +50,14 @@ fn refresh(app: &AppHandle, tray: &TrayIcon, mut shown: TrayView) {
         }
         // A reconnect in the background may need a touch or a PIN, and only the window says so.
         if view.asks && !shown.asks {
-            sshable_native::show(app);
+            crate::show(app);
         }
         let updated = menu(app, &view)
             .and_then(|menu| tray.set_menu(Some(menu)))
             .and_then(|()| tray.set_icon(Some(icon(view.glance))))
             .and_then(|()| tray.set_tooltip(Some(tooltip(&view))));
         if let Err(error) = updated {
-            tracing::warn!(error = %error, "dap.tray.update-failed");
+            tracing::warn!(error = %error, "native.tray.update-failed");
         }
         shown = view;
     }
@@ -96,11 +97,11 @@ fn menu(app: &AppHandle, view: &TrayView) -> tauri::Result<Menu<Wry>> {
 fn clicked(app: &AppHandle, event: MenuEvent) {
     let id = event.id().as_ref();
     match id {
-        SHOW => sshable_native::show(app),
+        SHOW => crate::show(app),
         QUIT => app.exit(0),
         LOCK => {
             if app.state::<App>().tray().locked {
-                sshable_native::show(app);
+                crate::show(app);
             } else {
                 app.state::<App>().lock();
             }
@@ -128,7 +129,7 @@ fn toggle(app: AppHandle, host: String) {
             state.enable(&host)
         };
         if result.is_err() {
-            tracing::info!(host_id = %host, "dap.tray.toggle-failed");
+            tracing::info!(host_id = %host, "native.tray.toggle-failed");
         }
     });
 }
@@ -144,7 +145,7 @@ fn tooltip(view: &TrayView) -> &'static str {
 
 /// The app icon with a status dot in the lower right corner.
 fn icon(glance: Glance) -> Image<'static> {
-    let base = tauri::include_image!("icons/64x64.png");
+    let base = tauri::include_image!("icons/tray.png");
     let (width, height) = (base.width(), base.height());
     let mut pixels = base.rgba().to_vec();
     let color = match glance {

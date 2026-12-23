@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted. [ADR-004](./004-macos.md) adds the macOS folders, lock triggers and hardening.
 
 ## Context
 

@@ -15,3 +15,4 @@ To add a new ADR:
 | [001](./001-connection-engine.md) | System OpenSSH holds the connection as control master; SSHable answers its prompts through askpass, a private agent and `KnownHostsCommand`; Tauri 2 stack confirmed (#10) |
 | [002](./002-encrypted-store.md) | One encrypted store file on RSAuth's vault, kept offline: password and hardware key slots, Argon2id at 128 MiB, one padded sealed body, atomic writes, rollback memory per machine (#11) |
 | [003](./003-security-key-client.md) | A small CTAP2 client of SSHable's own for unlocking and signing with FIDO2 keys, tested against a software key (#15, #35) |
+| [004](./004-macos.md) | macOS as a menu bar app in a disk image without a developer account, the same app and store file as on Linux, unsafe calls in one small crate (#23) |

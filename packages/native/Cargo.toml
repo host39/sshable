@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "Shared Rust for the SSHable desktop app: app setup, settings, control sockets, connections and the encrypted store"
+description = "Shared Rust for the SSHable desktop apps: app setup, settings, control sockets, connections and the encrypted store"
 
 [features]
 # The software security key of the tests, for `apps/dap` too. Never in a build people run.
@@ -31,11 +31,21 @@ sha2.workspace = true
 signature.workspace = true
 ssh-key.workspace = true
 tauri.workspace = true
+tauri-plugin-autostart.workspace = true
 tauri-plugin-dialog.workspace = true
+tauri-plugin-global-shortcut.workspace = true
+tauri-plugin-single-instance.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-zbus.workspace = true
 zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+hidapi.workspace = true
+nix.workspace = true
+sshable-macos.workspace = true
 
 [dev-dependencies]
 ed25519-dalek.workspace = true

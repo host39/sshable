@@ -39,6 +39,10 @@ A host whose key is an `sk-ssh-ed25519` or `sk-ecdsa-sha2-nistp256` key signs in
 
 The key must be a USB key, and the desktop user needs access to it. Distributions ship the udev rule with systemd or `libfido2-1`; SSHable says so when a key is present but cannot be opened. Bluetooth, NFC and phone passkeys are not supported.
 
+## Setup on macOS
+
+None: macOS lets apps use USB security keys without a permission. Touch ID and passkeys in iCloud cannot be used, since Apple gives those only to apps from a developer account ([ADR-004](adr/004-macos.md)).
+
 ## How It Works
 
 1. SSHable lists the FIDO devices and asks each silently whether it holds one of the store's credentials, so only the right key blinks. Keys that demand verification for every request come last, and when several of those are connected SSHable asks to leave only one, since a PIN tried on the wrong key costs it a try.

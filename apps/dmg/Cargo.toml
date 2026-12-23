@@ -1,0 +1,29 @@
+[package]
+name = "sshable-dmg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "SSHable for macOS: a Tauri 2 shell around the web app"
+
+# Named apart from the Linux app's `sshable`, which the same workspace builds; `mainBinaryName` in
+# `tauri.conf.json` gives it that name inside the bundle.
+[[bin]]
+name = "sshable-dmg"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+sshable-native.workspace = true
+tauri.workspace = true
+# Only for its permission in `capabilities/`, which Tauri looks up in direct dependencies.
+tauri-plugin-autostart.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

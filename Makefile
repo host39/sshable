@@ -1,6 +1,9 @@
-.PHONY: help install update update-latest dev dev-web desktop-window web-dist test audit check build clean
+.PHONY: help install update update-latest dev dev-web desktop-window web-dist test audit check build deb dmg clean
 
 .DEFAULT_GOAL := help
+
+# The app folder of this system.
+APP := $(if $(filter Darwin,$(shell uname -s)),dmg,dap)
 
 help:
 	@echo "Targets:"
@@ -12,9 +15,11 @@ help:
 	@echo "  test           Rust and TypeScript unit tests"
 	@echo "  audit          Dependency advisories, licenses, and sources (needs cargo-deny and the network)"
 	@echo "  check          Format, lint, type-check, test, and check dependency boundaries"
-	@echo "  build          The Linux .deb and AppImage into target/release/bundle/"
+	@echo "  build          The packages of this system: deb on Linux, dmg on macOS"
+	@echo "  deb            The Linux .deb and AppImage into target/release/bundle/"
+	@echo "  dmg            The macOS disk image into target/$(DMG_TARGET)/release/bundle/dmg/"
 	@echo "  clean          Wipe build output and dependencies"
-	@echo "The Rust targets need WebKitGTK (apps/dap/README.md)."
+	@echo "On Linux the Rust targets need WebKitGTK (apps/dap/README.md)."
 
 install:
 	pnpm install
@@ -35,7 +40,7 @@ dev-web:
 	pnpm --filter @sshable/web dev
 
 desktop-window:
-	pnpm --filter @sshable/dap tauri dev
+	pnpm --filter @sshable/$(APP) tauri dev
 
 # Tauri embeds `apps/web/dist` at compile time, so the Rust targets need the folder to exist.
 web-dist:
@@ -61,12 +66,20 @@ audit:
 	cargo deny --all-features check
 	pnpm audit --prod
 
-build:
+build: $(if $(filter dmg,$(APP)),dmg,deb)
+
+deb:
 	pnpm --filter @sshable/web build
 	pnpm --filter @sshable/dap tauri build
 
+# Apple silicon only for now; `DMG_TARGET=universal-apple-darwin` adds Intel (apps/dmg/README.md).
+DMG_TARGET ?= aarch64-apple-darwin
+dmg:
+	pnpm --filter @sshable/web build
+	pnpm --filter @sshable/dmg tauri build --target $(DMG_TARGET)
+
 clean:
 	cargo clean
-	rm -rf apps/dap/gen/schemas
+	rm -rf apps/*/gen/schemas
 	find . -name node_modules -type d -prune -exec rm -rf {} +
 	find . \( -name dist -o -name out -o -name .run \) -type d -prune -exec rm -rf {} +

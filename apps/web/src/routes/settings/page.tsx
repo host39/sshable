@@ -228,7 +228,7 @@ const StartAtLogin: FC<{ enabled: boolean; onChange: (enabled: boolean) => void 
         />
         Start at Login
       </label>
-      <span className="hint">Starts in the tray, without the window.</span>
+      <span className="hint">Starts as an icon, without the window.</span>
       {error && (
         <p role="alert" className="error-text">
           {error}

@@ -1,13 +1,13 @@
 # Requirement Coverage
 
-Maps each requirement in [requirements.md](./requirements.md) to the issue that delivers it or a decision. Every row is implemented except macOS (#23). FIDO2 keys are tested in software only until someone tries a physical one (#35). Update this table when an issue closes or a requirement changes.
+Maps each requirement in [requirements.md](./requirements.md) to the issue that delivers it or a decision. Every row is implemented. FIDO2 keys are tested in software only until someone tries a physical one (#35). Update this table when an issue closes or a requirement changes.
 
 | Requirement | Covered by |
 | --- | --- |
 | Small list window, not a full-screen app | #19 |
 | No server, account, sync or telemetry | Decision; `pnpm boundaries` and `apps/dap/tests/config.rs` (#13) |
 | Linux first | #13 to #21 |
-| macOS after Linux | #23 |
+| macOS after Linux | #23 ([ADR-004](../adr/004-macos.md)) |
 | Add, edit and delete hosts with every credential | #16 |
 | Store design: one encrypted file, algorithms, unlock slots | [ADR-002](../adr/002-encrypted-store.md) (#11) |
 | Unlock only by password, hardware passkey or the optional recovery key, no backdoor | #14, #15 ([security keys](../security-keys.md), not tried on a physical key yet) |
@@ -20,5 +20,5 @@ Maps each requirement in [requirements.md](./requirements.md) to the issue that 
 | Clipboard cleared after a timeout, marked sensitive, forgotten on lock | #26, #22 |
 | Everything encrypted, secrets only in memory while unlocked | [ADR-002](../adr/002-encrypted-store.md), #14, #22, #32 |
 | Copy the store file to another machine | [ADR-002](../adr/002-encrypted-store.md) (format), #20 |
-| Linux packages through GitHub releases | #21 |
+| Linux and macOS packages through GitHub releases | #21, #23 |
 | SSH keys stay out of Headquarter | Decision in Headquarter ADR-009 |

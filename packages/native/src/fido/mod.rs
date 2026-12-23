@@ -44,7 +44,7 @@ pub trait Reports: Send {
     fn receive(&mut self, timeout: Duration) -> io::Result<Option<[u8; REPORT]>>;
 }
 
-/// Finds the connected security keys: [`Hid`] on Linux, a software key in tests.
+/// Finds the connected security keys: [`Hid`] in the app, a software key in tests.
 pub trait Finder: Send + Sync {
     fn find(&self) -> Result<Vec<Box<dyn Reports>>, FidoError>;
 }

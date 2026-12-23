@@ -10,9 +10,8 @@ use std::time::Duration;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::fido::error::FidoError;
+use crate::fido::hid::USAGE_PAGE;
 use crate::fido::{Finder, REPORT, Reports};
-
-const USAGE_PAGE: u32 = 0xf1d0;
 
 /// The FIDO devices the kernel lists.
 pub struct Hid {

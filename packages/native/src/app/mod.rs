@@ -5,7 +5,7 @@
 mod commands;
 mod views;
 
-pub use crate::app::commands::{PICKER, handler, pick, repeat};
+pub use crate::app::commands::{PICKER, dismiss, handler, pick, repeat};
 pub use crate::app::views::{
     AskView, Failure, FoundKey, Glance, HostForm, HostView, KeyForm, KeyView, PickerHost,
     PickerView, Repeat, RotationView, Row, ScanView, SecretChange, SecretForm, SecretView,
@@ -75,8 +75,7 @@ pub struct App {
 }
 
 impl App {
-    /// The default paths under the XDG folders, or `None` when `HOME` or `XDG_RUNTIME_DIR` is
-    /// missing.
+    /// The default paths (`folders`), or `None` when `HOME` or `XDG_RUNTIME_DIR` is missing.
     pub fn paths() -> Option<Paths> {
         Some(Paths {
             settings: Settings::path()?,

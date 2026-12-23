@@ -9,7 +9,7 @@ The window is a short list of hosts, not a full-screen app. Each row shows the h
 ## Local Only
 
 - SSHable has no server, no account, no cloud sync and no telemetry. The only network traffic is the SSH connections to the person's own hosts.
-- Linux first. macOS follows once Linux works. No other platforms are planned.
+- Linux and macOS. No other platforms are planned.
 
 ## Hosts
 
