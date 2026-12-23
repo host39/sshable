@@ -360,17 +360,20 @@ fn failures_say_why_and_leave_the_host_off() {
         "{error:?}"
     );
 
-    // No TOTP secret stored: the code prompt is refused and named.
-    let missing = Host {
-        id: "missing".to_owned(),
-        password: Some(PASSWORD.to_owned()),
-        ..host("sshable-totp")
-    };
-    let error = enable(&missing).expect_err("refused");
-    assert!(
-        matches!(error, ConnectError::Prompt(ref prompt) if prompt.contains("Verification code")),
-        "{error:?}"
-    );
+    // No TOTP secret stored: the code prompt is refused and named. The macOS sshd has no such user.
+    #[cfg(target_os = "linux")]
+    {
+        let missing = Host {
+            id: "missing".to_owned(),
+            password: Some(PASSWORD.to_owned()),
+            ..host("sshable-totp")
+        };
+        let error = enable(&missing).expect_err("refused");
+        assert!(
+            matches!(error, ConnectError::Prompt(ref prompt) if prompt.contains("Verification code")),
+            "{error:?}"
+        );
+    }
 
     let unpinned = Host {
         id: "unpinned".to_owned(),

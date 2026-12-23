@@ -52,9 +52,6 @@ pub fn run(context: Context<Wry>) {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(handler())
         .setup(|app| {
-            // A menu bar app: no Dock icon and no place in the app switcher.
-            #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let paths = App::paths().ok_or("HOME or XDG_RUNTIME_DIR is not set")?;
             app.manage(App::new(
                 paths,
@@ -104,13 +101,18 @@ pub fn run(context: Context<Wry>) {
             _ => {}
         })
         .build(context);
-    let app = match app {
+    #[cfg_attr(not(target_os = "macos"), expect(unused_mut))]
+    let mut app = match app {
         Ok(app) => app,
         Err(error) => {
             tracing::error!(error = %error, "native.app.failed");
             std::process::exit(1);
         }
     };
+    // A menu bar app: no Dock icon and no place in the app switcher. Set before the event loop starts:
+    // in `setup` the Dock has already shown the icon and keeps it among the recent apps.
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     app.run(|app, event| match event {
         // Quitting closes every connection and removes every socket (#17).
         RunEvent::Exit => {

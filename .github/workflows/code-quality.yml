@@ -213,3 +213,16 @@ jobs:
       - name: Show the sshd log
         if: failure()
         run: sudo cat /var/log/sshable-sshd.log
+
+      - name: Debug the token # TEMP
+        if: failure()
+        run: |
+          set +e
+          lib=/usr/local/lib/softhsm/libsofthsm2.so
+          ls -lL "$lib"; ls -l "$(dirname "$lib")" /usr/local/var/lib/softhsm/tokens /usr/libexec/ssh* /usr/bin/ssh*
+          ssh -V; softhsm2-util --show-slots
+          printf '#!/bin/sh\necho "ASK $*" >&2\necho 1234\n' > /tmp/ask; chmod +x /tmp/ask
+          export SSH_ASKPASS=/tmp/ask SSH_ASKPASS_REQUIRE=force
+          ssh-keygen -D "$lib" || true
+          ssh -vvv -F /dev/null -p 2222 -l sshable-token -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            -o IdentityFile=none -o IdentityAgent=none -o PKCS11Provider="$lib" 127.0.0.1 id || true
