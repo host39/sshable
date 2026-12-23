@@ -25,6 +25,10 @@ owner="${SUDO_USER:-root}"
 for user in sshable-pw sshable-key sshable-sk sshable-token; do
   id "${user}" >/dev/null 2>&1 || sysadminctl -addUser "${user}" -password "${password}"
   install -d -m 700 -o "${user}" -g staff "/Users/${user}" "/Users/${user}/.ssh"
+  # Where Remote Login is limited to this group, PAM refuses everyone else.
+  if dseditgroup -o read com.apple.access_ssh >/dev/null 2>&1; then
+    dseditgroup -o edit -a "${user}" -t user com.apple.access_ssh
+  fi
 done
 
 # Installs stdin as the keys user $1 signs in with.
@@ -45,7 +49,8 @@ ssh-keygen -y -f "${copy}" | authorize sshable-token
 rm -f "${copy}"
 
 # The token "sshable-test" (PIN 1234) with the P-256 test key, for the user who ran sudo.
-copy="$(mktemp)"
+# In /tmp, because root's own temp folder is closed to them.
+copy="$(mktemp /tmp/sshable.XXXXXX)"
 install -m 600 -o "${owner}" "${fixtures}/p256-token.pem" "${copy}"
 as_owner=(sudo -u "${owner}" /opt/homebrew/bin/softhsm2-util)
 "${as_owner[@]}" --init-token --free --label sshable-test --pin 1234 --so-pin 12345678 >/dev/null
@@ -76,5 +81,5 @@ if [[ -f /var/run/sshable-sshd.pid ]]; then
   kill "$(cat /var/run/sshable-sshd.pid)" 2>/dev/null || true
   sleep 1
 fi
-/usr/sbin/sshd -f /etc/ssh/sshable-sshd_config
+/usr/sbin/sshd -f /etc/ssh/sshable-sshd_config -E /var/log/sshable-sshd.log
 echo "sshd listens on 127.0.0.1:${port}"

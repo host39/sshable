@@ -209,3 +209,7 @@ jobs:
 
       - name: Run connection tests
         run: cargo test --locked -p sshable-dap --test connect -- --ignored
+
+      - name: Show the sshd log
+        if: failure()
+        run: sudo cat /var/log/sshable-sshd.log
