@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A throwaway sshd on 127.0.0.1:2222 and 127.0.0.2:2222 for the connection tests (#17, #18,
-# `apps/dap/tests/connect.rs`).
+# `apps/dca/tests/connect.rs`).
 # Run as root on a disposable machine or CI runner: it adds users and a PAM service.
 #
 #   sshable-pw    password (keyboard-interactive)

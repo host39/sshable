@@ -10,7 +10,7 @@ SSHable: a small local app for Linux and macOS that stores homelab SSH credentia
 | --- | --- |
 | Layers and dependencies | [Package map](docs/dev.md#layout), [shared template parts](docs/dev.md#shared-template) and [boundary checks](boundaries.config.mjs) |
 | Connections and store | [Connection engine](docs/adr/001-connection-engine.md), [encrypted store](docs/adr/002-encrypted-store.md), [security key client](docs/adr/003-security-key-client.md) and [macOS](docs/adr/004-macos.md) |
-| Desktop and web | [Linux app](apps/dap/README.md), [macOS app](apps/dmg/README.md), [shared Rust](packages/native/README.md) and [window](docs/window.md) |
+| Desktop and web | [Linux app](apps/dca/README.md), [macOS app](apps/dmg/README.md), [shared Rust](packages/native/README.md) and [window](docs/window.md) |
 | Logs and errors | [Structured logging](.claude/rules/structured-logging.md) |
 | Web and assets | [Page titles](.claude/rules/document-titles.md), [shared styles](.claude/rules/shared-css-styles.md), [illustrations](.claude/skills/undraw-illustrations/SKILL.md) and [brand assets](.claude/skills/brand-kit/SKILL.md) |
 | Maintenance | [Version files](.claude/skills/version-bump/SKILL.md) and [dependency updates](docs/dependency-updates.md) |
@@ -19,14 +19,14 @@ The [package map](docs/dev.md#layout) describes the checkout. Read applicable [p
 
 ## Local Checks
 
-Select checks using [DotMCP's verification guidance](https://github.com/atb00ker/dotmcp/blob/main/development/skills/run-checks/SKILL.md) and the repository's [CI path selection](scripts/ci-scope.sh). Run commands from the workspace root. On Linux every Rust command needs WebKitGTK ([setup](apps/dap/README.md#linux-setup)). If something a check needs is not installed (WebKitGTK, a desktop session), say so instead of skipping it silently.
+Select checks using [DotMCP's verification guidance](https://github.com/atb00ker/dotmcp/blob/main/development/skills/run-checks/SKILL.md) and the repository's [CI path selection](scripts/ci-scope.sh). Run commands from the workspace root. On Linux every Rust command needs WebKitGTK ([setup](apps/dca/README.md#linux-setup)). If something a check needs is not installed (WebKitGTK, a desktop session), say so instead of skipping it silently.
 
 | Change | Commands |
 | --- | --- |
 | Markdown, rules or skills | `pnpm check:markdown` and `pnpm exec markdownlint ".claude/**/*.md"` for hidden instructions. Verify changed links and examples. |
 | Rust | `mkdir -p apps/web/dist`, then `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `bash scripts/lint-rust-imports.sh`, `cargo test --workspace`, `pnpm boundaries` |
 | Web | `pnpm check:all`, `pnpm type-check`, `pnpm test`, `pnpm --filter @sshable/web build` |
-| Connections against a real `sshd` | `sudo bash scripts/tests/sshd.sh` on a disposable machine, then `cargo test -p sshable-dap --test connect -- --ignored` |
+| Connections against a real `sshd` | `sudo bash scripts/tests/sshd.sh` on a disposable machine, then `cargo test -p sshable-dca --test connect -- --ignored` |
 | Integrated workspace or dependency changes | `make check` formats files, runs lint, type checks, tests and boundaries. After a dependency change, `make audit` checks advisories, licenses and sources against [`deny.toml`](deny.toml); the Security workflow runs it too. |
 
 Use `make help` to discover all targets. Consult [platform scope](https://github.com/atb00ker/dotmcp/blob/main/development/rules/PLATFORMS.md) before starting platform work.
@@ -35,7 +35,7 @@ After a Biome upgrade, run `pnpm biome migrate --write` if fields are deprecated
 
 ## SSHable Rules
 
-- Local only: no server, account, sync or telemetry, and no network traffic except SSH to the person's own hosts. No HTTP clients, servers or databases in the crates (`pnpm boundaries`), no remote origins in the Content Security Policy (`apps/dap/tests/config.rs`), no web fonts or CDNs.
+- Local only: no server, account, sync or telemetry, and no network traffic except SSH to the person's own hosts. No HTTP clients, servers or databases in the crates (`pnpm boundaries`), no remote origins in the Content Security Policy (`apps/dca/tests/config.rs`), no web fonts or CDNs.
 - Secrets (passwords, TOTP secrets, keys, passphrases, quick secrets) live only in the encrypted store and in memory while unlocked. Never in logs, process arguments, child environments, temporary files or plain files (`structured-logging`).
 - `apps/` holds only runnable apps; shared code lives in `packages/`, and packages never depend on apps (`pnpm boundaries`). Tauri apps keep their files at the folder root: no `src-tauri`.
 - Unsafe code stays in `packages/macos`; every other crate forbids it. Code for one system goes behind `cfg(target_os)`, and CI checks both.

@@ -54,5 +54,5 @@ None: macOS lets apps use USB security keys without a permission. Touch ID and p
 | Test | Covers |
 | --- | --- |
 | `cargo test -p sshable-native` | The client against the software key (both PIN protocols, wrong PIN, cancel, several keys), and the store and app on top |
-| `cargo test -p sshable-dap --test connect -- --ignored` | Sign-in to a real `sshd` with a touch, with a PIN, cancelled, and without the key ([live tests](connections.md#live-tests)) |
+| `cargo test -p sshable-dca --test connect -- --ignored` | Sign-in to a real `sshd` with a touch, with a PIN, cancelled, and without the key ([live tests](connections.md#live-tests)) |
 | `python3 scripts/tests/software-key.py` | The software key itself, driven by python-fido2 (`pip install fido2==2.3.0`) |

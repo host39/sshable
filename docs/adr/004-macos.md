@@ -14,8 +14,8 @@ Facts checked on 2026-12-23.
 
 | Part | Decision |
 | --- | --- |
-| Apps | One app folder per package format: `apps/dap` for Linux, `apps/dmg` for macOS. Both hold only configuration, icons and a one-line `main`; the app itself is `sshable_native::run` |
-| Package | One disk image, macOS 13.3 or newer. It holds Apple silicon only for now; [one switch](../../apps/dmg/README.md#intel-macs) adds Intel before a release. The app carries an ad-hoc signature, which names no one and needs no account: Apple silicon starts nothing without one |
+| Apps | One app folder per package format: `apps/dca` for Linux, `apps/dmg` for macOS. Both hold only configuration, icons and a one-line `main`; the app itself is `sshable_native::run` |
+| Package | One disk image, macOS 13.3 or newer. It holds Apple silicon and Intel. Its builds and checks are off until shortly before a release ([one switch](../../apps/dmg/README.md#builds-and-checks)). The app carries an ad-hoc signature, which names no one and needs no account: Apple silicon starts nothing without one |
 | Presence | A menu bar app: the tray icon in the menu bar, no Dock icon. Opening it again from the Finder shows the window |
 | `ssh` | macOS's own OpenSSH, through the same askpass helper, agent and `KnownHostsCommand` |
 | Folders | Settings, store and state in `~/Library/Application Support/SSHable`; sockets in `~/.ssh/sshable`, since a socket path holds 104 bytes and `ssh -o` values no space. XDG variables do not count: an app started from the Finder never sees them |

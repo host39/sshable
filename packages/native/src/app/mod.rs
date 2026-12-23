@@ -1,5 +1,5 @@
 //! The window's backend (#19): one [`App`] holds the settings, the store and the connections, and
-//! answers the commands the web app invokes (`commands.rs`) and the tray (`apps/dap`). Views
+//! answers the commands the web app invokes (`commands.rs`) and the tray (`apps/dca`). Views
 //! sent to the web view carry no secret: hosts and keys go out as summaries.
 
 mod commands;
@@ -31,7 +31,7 @@ use crate::scan::scan;
 use crate::settings::{Settings, Shortcuts, WhileLocked};
 use crate::store::{Cost, KeyInput, Seen, Store, StoreError};
 
-/// Sets up the global shortcuts of quick secrets (`apps/dap`): `Err` says why they do not work
+/// Sets up the global shortcuts of quick secrets (`apps/dca`): `Err` says why they do not work
 /// or what the person has to do instead, for the settings page.
 pub type Bind = Box<dyn Fn(&Shortcuts) -> Result<(), String> + Send + Sync>;
 

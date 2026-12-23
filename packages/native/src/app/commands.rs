@@ -17,7 +17,7 @@ pub const PICKER: &str = "picker";
 /// Sent to the picker each time it opens, so it reads the list again.
 const PICKER_OPENED: &str = "picker-opened";
 
-/// The handler `apps/dap` installs with `invoke_handler`.
+/// The handler `apps/dca` installs with `invoke_handler`.
 pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         status,

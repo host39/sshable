@@ -11,9 +11,9 @@ export default {
     {
       name: "native-no-apps",
       severity: "error",
-      comment: "packages/native is shared code: it must not depend on an app (apps/dap, apps/dmg)",
+      comment: "packages/native is shared code: it must not depend on an app (apps/dca, apps/dmg)",
       from: "sshable-native",
-      to: ["sshable-dap", "sshable-dmg"],
+      to: ["sshable-dca", "sshable-dmg"],
     },
     {
       name: "local-only",
@@ -28,7 +28,7 @@ export default {
       severity: "error",
       comment:
         "SSHable has no server and talks only to the person's own hosts over SSH: no HTTP servers, HTTP clients or databases (docs/product/requirements.md)",
-      from: "sshable-dap",
+      from: "sshable-dca",
       to: ["axum", "hyper", "reqwest", "sqlx", "ureq"],
     },
     {

@@ -9,7 +9,7 @@ import React, { Suspense } from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 
-/** The label of the quick secret picker window (`apps/dap/tauri.conf.json`). */
+/** The label of the quick secret picker window (`apps/dca/tauri.conf.json`). */
 const PICKER = "picker";
 
 const container = document.getElementById("root");

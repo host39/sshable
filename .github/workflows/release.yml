@@ -4,14 +4,15 @@ name: Release
 # a developer account or notarization. Every run checks that the .deb installs and starts on clean
 # Ubuntu LTS images and the app from the disk image on macOS. A published release gets all of them
 # attached; other runs keep them as workflow artifacts. Pull requests run it only when the
-# packaging changes.
+# packaging changes. The macOS jobs are off until the repository variable ENABLE_DMG is `true`
+# (apps/dmg/README.md); a release then has the Linux packages only.
 on:
   pull_request:
     paths:
       - ".github/workflows/release.yml"
-      - "apps/dap/tauri.conf.json"
-      - "apps/dap/Cargo.toml"
-      - "apps/dap/src/main.rs"
+      - "apps/dca/tauri.conf.json"
+      - "apps/dca/Cargo.toml"
+      - "apps/dca/src/main.rs"
       - "apps/dmg/**"
       - "packages/native/src/shell/mod.rs"
   release:
@@ -111,12 +112,12 @@ jobs:
 
   build-macos:
     name: Build the disk image
+    if: vars.ENABLE_DMG == 'true'
     runs-on: macos-latest
     timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: always
-      # Intel is off until the repository variable INTEL_MACS is `true` (apps/dmg/README.md).
-      DMG_TARGET: ${{ vars.INTEL_MACS == 'true' && 'universal-apple-darwin' || 'aarch64-apple-darwin' }}
+      DMG_TARGET: universal-apple-darwin
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,7 +162,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ${{ fromJSON(vars.INTEL_MACS == 'true' && '["macos-26", "macos-15-intel"]' || '["macos-26"]') }}
+        image: [macos-26, macos-15-intel]
     steps:
       - name: Fetch the disk image
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -199,7 +200,8 @@ jobs:
 
   attach:
     name: Attach to the release
-    if: github.event_name == 'release'
+    # The skipped macOS jobs do not hold back the Linux packages.
+    if: ${{ !cancelled() && github.event_name == 'release' && needs.install.result == 'success' && (needs.install-macos.result == 'success' || (needs.install-macos.result == 'skipped' && vars.ENABLE_DMG != 'true')) }}
     needs: [install, install-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -212,6 +214,7 @@ jobs:
           name: sshable-linux
 
       - name: Fetch the disk image
+        if: needs.install-macos.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: sshable-macos
@@ -222,6 +225,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          sha256sum deb/*.deb appimage/*.AppImage dmg/*.dmg > SHA256SUMS.txt
+          packages=(deb/*.deb appimage/*.AppImage)
+          if [ -d dmg ]; then packages+=(dmg/*.dmg); fi
+          sha256sum "${packages[@]}" > SHA256SUMS.txt
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
-            deb/*.deb appimage/*.AppImage dmg/*.dmg SHA256SUMS.txt
+            "${packages[@]}" SHA256SUMS.txt

@@ -26,4 +26,4 @@ The default store is `$XDG_DATA_HOME/sshable/store.sshable` on Linux and `~/Libr
 
 ## Tests
 
-`packages/native/src/store/tests.rs` exports a store, opens the copy with other data and state folders, and checks that it holds the hosts with their host keys, no path of the first machine, and none of the first machine's later changes. `an_exported_store_connects_on_another_machine` in `apps/dap/tests/connect.rs` does the same against the test `sshd` and enables the moved host with the host key pinned before the export.
+`packages/native/src/store/tests.rs` exports a store, opens the copy with other data and state folders, and checks that it holds the hosts with their host keys, no path of the first machine, and none of the first machine's later changes. `an_exported_store_connects_on_another_machine` in `apps/dca/tests/connect.rs` does the same against the test `sshd` and enables the moved host with the host key pinned before the export.

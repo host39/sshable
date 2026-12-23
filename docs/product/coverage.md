@@ -5,7 +5,7 @@ Maps each requirement in [requirements.md](./requirements.md) to the issue that 
 | Requirement | Covered by |
 | --- | --- |
 | Small list window, not a full-screen app | #19 |
-| No server, account, sync or telemetry | Decision; `pnpm boundaries` and `apps/dap/tests/config.rs` (#13) |
+| No server, account, sync or telemetry | Decision; `pnpm boundaries` and `apps/dca/tests/config.rs` (#13) |
 | Linux first | #13 to #21 |
 | macOS after Linux | #23 ([ADR-004](../adr/004-macos.md)) |
 | Add, edit and delete hosts with every credential | #16 |

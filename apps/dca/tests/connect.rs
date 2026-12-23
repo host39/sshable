@@ -1,5 +1,5 @@
 //! Enabling hosts against a real `sshd` (#17). Start it with `sudo bash scripts/tests/sshd.sh`
-//! (`sshd-macos.sh` on macOS), then `cargo test -p sshable-dap --test connect -- --ignored`. The SSHable binary itself is
+//! (`sshd-macos.sh` on macOS), then `cargo test -p sshable-dca --test connect -- --ignored`. The SSHable binary itself is
 //! the askpass and known hosts helper, as in the app.
 
 use std::fs;
