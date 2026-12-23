@@ -169,11 +169,16 @@ jobs:
 
   # The same crates on macOS (#23): only a Mac compiles and runs the macOS halves.
   macos:
-    name: macOS
+    name: macOS on ${{ matrix.image }}
     needs: scope
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.rust == 'true') }}
-    runs-on: macos-latest
+    runs-on: ${{ matrix.image }}
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # Intel is off until the repository variable INTEL_MACS is `true` (apps/dmg/README.md).
+        image: ${{ fromJSON(vars.INTEL_MACS == 'true' && '["macos-latest", "macos-15-intel"]' || '["macos-latest"]') }}
     env:
       CARGO_TERM_COLOR: always
     steps:

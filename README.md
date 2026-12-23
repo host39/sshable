@@ -49,7 +49,7 @@ Start at Login is off by default. Turning it on writes an XDG autostart entry (`
 
 ### macOS
 
-macOS 13.3 or newer, on Apple silicon. Open the `.dmg` and drag SSHable to Applications. The app has no Apple developer signature, so macOS stops the first start: open System Settings, Privacy & Security, and choose Open Anyway next to SSHable, or allow it in a terminal:
+macOS 13.3 or newer, on Apple silicon. Intel Macs follow with a later release. Open the `.dmg` and drag SSHable to Applications. The app has no Apple developer signature, so macOS stops the first start: open System Settings, Privacy & Security, and choose Open Anyway next to SSHable, or allow it in a terminal:
 
 ```sh
 xattr -d com.apple.quarantine /Applications/SSHable.app

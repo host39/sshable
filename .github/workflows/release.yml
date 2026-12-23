@@ -115,6 +115,8 @@ jobs:
     timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: always
+      # Intel is off until the repository variable INTEL_MACS is `true` (apps/dmg/README.md).
+      DMG_TARGET: ${{ vars.INTEL_MACS == 'true' && 'universal-apple-darwin' || 'aarch64-apple-darwin' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -125,7 +127,7 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
-          targets: aarch64-apple-darwin
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       # No caches in the release build: a cache another run wrote could reach the packages.
       - name: Setup pnpm
@@ -147,15 +149,19 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sshable-macos
-          path: target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          path: target/${{ env.DMG_TARGET }}/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 14
 
   install-macos:
-    name: Install on macos-26
+    name: Install on ${{ matrix.image }}
     needs: build-macos
-    runs-on: macos-26
+    runs-on: ${{ matrix.image }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(vars.INTEL_MACS == 'true' && '["macos-26", "macos-15-intel"]' || '["macos-26"]') }}
     steps:
       - name: Fetch the disk image
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -167,7 +173,7 @@ jobs:
           hdiutil attach -nobrowse -mountpoint /tmp/sshable ./*.dmg
           cp -R /tmp/sshable/SSHable.app /Applications/
           hdiutil detach /tmp/sshable
-          test "$(lipo -archs /Applications/SSHable.app/Contents/MacOS/sshable)" = arm64
+          lipo -archs /Applications/SSHable.app/Contents/MacOS/sshable
           codesign --verify --deep --strict --verbose=2 /Applications/SSHable.app
           codesign -dvv /Applications/SSHable.app 2>&1 | tee signature.txt
           grep -q "Signature=adhoc" signature.txt

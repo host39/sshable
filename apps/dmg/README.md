@@ -22,3 +22,9 @@ rustup target add aarch64-apple-darwin
 | `make dmg` | Builds the disk image into `target/aarch64-apple-darwin/release/bundle/dmg/` |
 
 `.github/workflows/release.yml` builds the disk image, installs the app from it on macOS 26, starts it there, and attaches the image to a published GitHub release. The Code quality workflow runs the Rust checks and the connection tests on macOS.
+
+## Intel Macs
+
+The app also builds and runs on Intel, but its builds and checks are off until shortly before a release, to save runner time. To turn them on, set the repository variable `INTEL_MACS` to `true` (Settings, Secrets and variables, Actions, Variables). The disk image then holds both architectures, and the tests and the install check also run on an Intel Mac.
+
+Locally, run `rustup target add x86_64-apple-darwin` and `make dmg DMG_TARGET=universal-apple-darwin`. The disk image is then in `target/universal-apple-darwin/release/bundle/dmg/`.
