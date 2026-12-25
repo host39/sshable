@@ -39,7 +39,7 @@ nix = { version = "0.31", default-features = false, features = ["net", "socket"]
 data-encoding = "2.11"
 # TOTP codes (RFC 6238) for keyboard-interactive prompts (ADR-001).
 hmac = "0.13"
-rsauth = { git = "https://github.com/atb00ker/rsauth", rev = "2cf12dc00de6491a731037f6212d16d6ee1523e8", default-features = false, features = ["vault-os"] }
+rsauth = { git = "https://github.com/atb00ker/rsauth", rev = "464cad149e5474587b33d5fb9c17f8f2bb41eddb", default-features = false, features = ["vault-os"] }
 # Locks the pages of the unlocked store against swapping, behind a safe guard (#32).
 region = "4"
 rustix = { version = "1", features = ["event", "fs", "net", "process", "time"] }
