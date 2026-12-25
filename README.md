@@ -60,3 +60,5 @@ SSHable then sits in the menu bar, with no Dock icon. It uses the `ssh` that com
 ## License
 
 [MIT](LICENSE)
+
+The SSHable™ name and logo are trademarks of this project and are not covered by the license. See [TRADEMARKS.md](TRADEMARKS.md) before using them anywhere else.
