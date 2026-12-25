@@ -34,7 +34,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWork
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGEventSource", "CGEventTypes", "std"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSDistributedNotificationCenter", "NSNotification", "NSString", "std"] }
 # Socket peers and interface addresses on macOS, which `rustix` does not cover.
-nix = { version = "0.31", default-features = false, features = ["net", "socket"] }
+nix = { version = "0.32", default-features = false, features = ["net", "socket"] }
 # RSAuth's offline vault (ADR-002): no HTTP, database or async runtime without default features.
 data-encoding = "2.11"
 # TOTP codes (RFC 6238) for keyboard-interactive prompts (ADR-001).
