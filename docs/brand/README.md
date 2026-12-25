@@ -69,3 +69,7 @@ Sora for headings and Inter for body text. The wordmark is Inter Display Bold, a
 - In text, write "SSHable" with SSH in capitals.
 - Use the files as they are: no stretching, rotating, outlines, shadows or gradients.
 - On dark backgrounds use the on-dark icon and the `-white` lockup and wordmark.
+
+## Trademark
+
+The SSHable™ name and logo are trademarks of this project. The repository's license does not cover them or the image files in this folder, and nobody may use them for another project. See [TRADEMARKS.md](../../TRADEMARKS.md).
