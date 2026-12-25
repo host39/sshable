@@ -139,7 +139,14 @@ impl Store {
             slots.push(keys.recovery(&mut OsRandom, &id, RECOVERY_LABEL, &key)?);
             recovery_key = Some(Zeroizing::new(key.format()));
         }
-        let (_, vault) = keys.rotate(&open.keys, &self.file.vault, slots, seen)?;
+        let (_, vault) = keys.rotate(
+            &mut OsRandom,
+            &open.keys,
+            &self.file.vault,
+            slots,
+            seen,
+            None,
+        )?;
         keys.check(&vault)?;
         let file = StoreFile {
             format: FORMAT.to_owned(),

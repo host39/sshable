@@ -881,6 +881,7 @@ dependencies = [
  "fiat-crypto",
  "rustc_version",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -1171,6 +1172,7 @@ dependencies = [
  "ed25519",
  "sha2",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -2311,6 +2313,17 @@ checksum = "28996985e93b439ec41d932c04b414f8cdfacc0d6b7e98814eee1fe68f1eceb8"
 dependencies = [
  "cfg-if",
  "cpufeatures",
+ "hybrid-array",
+]
+
+[[package]]
+name = "kem"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01737161ba802849cfd486b5bd209d38ba4943494c249a8126005170c7621edd"
+dependencies = [
+ "crypto-common",
+ "rand_core",
 ]
 
 [[package]]
@@ -2518,6 +2531,23 @@ dependencies = [
  "pkcs8",
  "shake",
  "signature",
+ "zeroize",
+]
+
+[[package]]
+name = "ml-kem"
+version = "0.3.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9925a4d0a6f32ee14147ecbc92a268e7caf4d763225c7c71241d2bae0ac61d4c"
+dependencies = [
+ "cpufeatures",
+ "hybrid-array",
+ "keccak",
+ "kem",
+ "module-lattice",
+ "rand_core",
+ "sha3",
+ "shake",
  "zeroize",
 ]
 
@@ -3520,21 +3550,25 @@ dependencies = [
 [[package]]
 name = "rsauth"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=2cf12dc00de6491a731037f6212d16d6ee1523e8#2cf12dc00de6491a731037f6212d16d6ee1523e8"
+source = "git+https://github.com/atb00ker/rsauth?rev=464cad149e5474587b33d5fb9c17f8f2bb41eddb#464cad149e5474587b33d5fb9c17f8f2bb41eddb"
 dependencies = [
+ "async-trait",
  "rsauth-core",
  "rsauth-vault",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
 ]
 
 [[package]]
 name = "rsauth-core"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=2cf12dc00de6491a731037f6212d16d6ee1523e8#2cf12dc00de6491a731037f6212d16d6ee1523e8"
+source = "git+https://github.com/atb00ker/rsauth?rev=464cad149e5474587b33d5fb9c17f8f2bb41eddb#464cad149e5474587b33d5fb9c17f8f2bb41eddb"
 dependencies = [
  "async-trait",
  "jiff",
+ "serde",
+ "serde_json",
  "subtle",
  "thiserror 2.0.21",
  "tracing",
@@ -3544,11 +3578,12 @@ dependencies = [
 [[package]]
 name = "rsauth-vault"
 version = "0.1.0"
-source = "git+https://github.com/atb00ker/rsauth?rev=2cf12dc00de6491a731037f6212d16d6ee1523e8#2cf12dc00de6491a731037f6212d16d6ee1523e8"
+source = "git+https://github.com/atb00ker/rsauth?rev=464cad149e5474587b33d5fb9c17f8f2bb41eddb#464cad149e5474587b33d5fb9c17f8f2bb41eddb"
 dependencies = [
  "argon2",
  "chacha20poly1305",
  "data-encoding",
+ "ed25519-dalek",
  "getrandom 0.4.4",
  "hkdf",
  "hmac",
@@ -3558,6 +3593,7 @@ dependencies = [
  "subtle",
  "thiserror 2.0.21",
  "unicode-normalization",
+ "x-wing",
  "zeroize",
 ]
 
@@ -3847,6 +3883,17 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+]
+
+[[package]]
+name = "sha3"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759"
+dependencies = [
+ "digest",
+ "keccak",
+ "sponge-cursor",
 ]
 
 [[package]]
@@ -4627,7 +4674,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -5830,6 +5877,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "x-wing"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01576e56599d01d75c5efcd5b30fa5de29e776f5a225e43fbf8c92c7302d4c8b"
+dependencies = [
+ "kem",
+ "ml-kem",
+ "sha3",
+ "shake",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
 name = "x11"
 version = "2.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5866,6 +5927,17 @@ name = "x11rb-protocol"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
+
+[[package]]
+name = "x25519-dalek"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
+dependencies = [
+ "curve25519-dalek",
+ "rand_core",
+ "zeroize",
+]
 
 [[package]]
 name = "xkeysym"
