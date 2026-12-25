@@ -25,6 +25,8 @@ One version covers the whole repository. Change all of these together, in one co
 
 Add rows here when new files carry the version (release scripts). Do not change versions inside released changelog entries or examples that only illustrate a procedure.
 
+At `1.0.0`, also turn the release wait for dependencies back on in the same change, as [dependency updates](../../../docs/dependency-updates.md#turning-the-wait-back-on) describes.
+
 ## Steps
 
 1. Confirm the target version is the one the owner named, and that the repository is on the branch the owner wants released.
