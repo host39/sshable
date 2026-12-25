@@ -24,7 +24,7 @@ SSHable is a local desktop app for Linux and macOS with no server. It follows th
 
 The connection tests need a real `sshd` and are ignored by default: `sudo bash scripts/tests/sshd.sh` starts one with throwaway users on a disposable machine (`sshd-macos.sh` on macOS), then `cargo test -p sshable-dca --test connect -- --ignored` runs them ([connections](connections.md#live-tests)).
 
-CI (`.github/workflows/code-quality.yml`) skips what a change cannot affect (`scripts/ci-scope.sh`), and runs the web and Markdown checks on a small runner and the Rust checks with WebKitGTK on Ubuntu and on macOS, both including the connection tests against a local `sshd`. The Security workflow (`.github/workflows/security.yml`) runs cargo-deny, `pnpm audit --prod` and zizmor on every pull request and weekly. Husky runs Biome and rustfmt on staged files before a commit and refuses to delete `main` or the default branch on push. [Dependency updates](dependency-updates.md) wait seven days.
+CI (`.github/workflows/code-quality.yml`) skips what a change cannot affect (`scripts/ci-scope.sh`), and runs the web and Markdown checks on a small runner and the Rust checks with WebKitGTK on Ubuntu and on macOS, both including the connection tests against a local `sshd`. The Security workflow (`.github/workflows/security.yml`) runs cargo-deny, `pnpm audit --prod` and zizmor on every pull request and weekly. Husky runs Biome and rustfmt on staged files before a commit and refuses to delete `main` or the default branch on push. [Dependency updates](dependency-updates.md) do not wait before `1.0.0`.
 
 ## Shared Template
 
