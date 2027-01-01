@@ -1,4 +1,4 @@
-//! Confirmation for adding an unlock credential to a passwordless store.
+//! Security key confirmation for sensitive changes to a passwordless store.
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ pub(super) enum CredentialChange {
     AddPassword,
     EnrollKey,
     MakeRecoveryKey,
+    RegisterProvider,
 }
 
 /// A single-use acknowledgment for the store version and action the person selected.

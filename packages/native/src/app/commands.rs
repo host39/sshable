@@ -495,8 +495,16 @@ async fn scan_host(
 }
 
 #[tauri::command]
-async fn add_key(handle: AppHandle, form: KeyForm) -> Result<KeyView, Failure> {
-    run(handle, move |app| app.add_key(form)).await
+async fn add_key(
+    handle: AppHandle,
+    form: KeyForm,
+    store_password: Option<String>,
+) -> Result<KeyView, Failure> {
+    let store_password = store_password.map(zeroize::Zeroizing::new);
+    run(handle, move |app| {
+        app.add_key(form, store_password.as_ref().map(|value| value.as_str()))
+    })
+    .await
 }
 
 #[tauri::command]
