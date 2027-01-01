@@ -23,6 +23,8 @@ pub enum StoreError {
     Locked,
     /// The file does not authenticate: damaged, or changed without the key.
     Damaged,
+    /// Another program replaced the store after this version was read.
+    Changed,
     /// The file is older than the one last opened on this machine.
     Rollback,
     /// The form's input cannot be stored; the text says why.
@@ -56,6 +58,9 @@ impl fmt::Display for StoreError {
             Self::Damaged => {
                 formatter.write_str("The store file is damaged or was changed outside SSHable.")
             }
+            Self::Changed => formatter.write_str(
+                "The store changed on disk. In Settings, export a copy of the version you have open, then use Open Store to open the changed file.",
+            ),
             Self::Rollback => formatter
                 .write_str("This store file is older than the one last opened on this computer."),
             Self::Invalid(reason) => formatter.write_str(reason),
