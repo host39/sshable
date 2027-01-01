@@ -555,6 +555,115 @@ fn closes_a_master_on_restart_after_a_crash() {
     assert_eq!(master(&control, user, ADDRESS), None);
 }
 
+#[test]
+fn replacement_waits_until_the_previous_sign_in_exits() {
+    use std::sync::atomic::AtomicUsize;
+
+    let scratch = Scratch::new("retiring");
+    let control = scratch.control();
+    let entered = Arc::new(Barrier::new(2));
+    let finish = Arc::new(Barrier::new(2));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let first = Arc::clone(&entered);
+    let proceed = Arc::clone(&finish);
+    let reading = Arc::clone(&calls);
+    let connections = Connections::new(
+        &scratch.0.join("run"),
+        PathBuf::from(env!("CARGO_BIN_EXE_sshable")),
+        Arc::new(SecurityKeys::new(Box::new(SoftwareKeys::default()))),
+        move |_| {
+            if reading.fetch_add(1, Ordering::AcqRel) == 0 {
+                first.wait();
+                proceed.wait();
+            }
+            Err(ConnectError::NoHostKey)
+        },
+    )
+    .expect("connection engine");
+
+    std::thread::scope(|scope| {
+        let enabling = scope.spawn(|| connections.enable("host", &control));
+        entered.wait();
+        connections.replace_host("host");
+        connections.check();
+        let started_early = until(Duration::from_millis(1300), || {
+            calls.load(Ordering::Acquire) > 1
+        });
+        finish.wait();
+        assert!(
+            !started_early,
+            "replacement started while the old generation still ran"
+        );
+        assert!(matches!(
+            enabling.join().expect("no panic"),
+            Err(ConnectError::Cancelled)
+        ));
+    });
+    assert!(until(Duration::from_secs(3), || calls
+        .load(Ordering::Acquire)
+        == 2));
+}
+
+/// Changing a target ends the old master and signs in with the new user's details.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn replacing_the_target_closes_the_old_socket() {
+    let scratch = Scratch::new("changed-target");
+    let control = scratch.control();
+    let mut initial = host("sshable-pw");
+    initial.password = Some(PASSWORD.to_owned());
+    let settings = Arc::new(Mutex::new(initial));
+    let reading = Arc::clone(&settings);
+    let connections = Connections::new(
+        &scratch.0.join("run"),
+        PathBuf::from(env!("CARGO_BIN_EXE_sshable")),
+        Arc::new(SecurityKeys::new(Box::new(SoftwareKeys::default()))),
+        move |_| Login::new(&reading.lock().expect("login details"), &[]),
+    )
+    .expect("connection engine");
+    connections
+        .enable("sshable-pw", &control)
+        .expect("connected");
+    let prior = socket(&control, "sshable-pw");
+    assert!(prior.exists());
+
+    {
+        let mut changed = settings.lock().expect("login details");
+        changed.user = "sshable-retry".to_owned();
+        changed.address = "127.0.0.3".to_owned();
+    }
+    connections.replace_host("sshable-pw");
+    assert!(until(Duration::from_secs(15), || {
+        master(&control, "sshable-retry", "127.0.0.3").is_some()
+    }));
+    assert!(!prior.exists());
+}
+
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn reconnects_after_the_control_socket_is_removed() {
+    let scratch = Scratch::new("removed-socket");
+    let control = scratch.control();
+    let mut host = host("sshable-pw");
+    host.password = Some(PASSWORD.to_owned());
+    let connections = scratch.connections(&[&host], &[]);
+    connections.enable(&host.id, &control).expect("connected");
+    let before = master(&control, &host.user, ADDRESS).expect("master");
+    let path = socket(&control, &host.user);
+    fs::remove_file(&path).expect("removed socket");
+    connections.check();
+
+    assert!(until(Duration::from_secs(20), || {
+        master(&control, &host.user, ADDRESS).is_some_and(|after| after != before)
+    }));
+    assert!(path.exists());
+    assert_eq!(
+        terminal(&control, &host.user).as_deref(),
+        Some("sshable-pw")
+    );
+}
+
 /// The master is killed (as a crash or the OOM killer would), so its socket is left behind:
 /// SSHable signs in again, waiting for the next TOTP period, at the same path.
 #[test]

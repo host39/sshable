@@ -8,9 +8,14 @@ use std::fmt;
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
 use serde::{Deserialize, Serialize};
 
 /// The tokens a pattern may use: OpenSSH's connection hash, remote host, port and user, local
@@ -128,11 +133,13 @@ impl ControlPath {
 
     /// Whether a master answers on the target's socket (`ssh -O check`).
     pub fn alive(&self, target: &Target) -> bool {
-        self.ssh(target, &["-O", "check"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        let mut check = self.ssh(target, &["-O", "check"]);
+        local_command(
+            &mut check,
+            &AtomicBool::new(false),
+            Instant::now() + Duration::from_secs(2),
+        )
+        .is_some_and(|status| status.success())
     }
 
     /// Readies the target's socket path before a master starts: creates the directory (`0700`)
@@ -153,19 +160,28 @@ impl ControlPath {
         Ok(path)
     }
 
-    /// Removes the socket at `path` unless a master answers on it. Disabling a host and quitting
-    /// call this after the master stops, so no socket outlives its connection.
-    pub fn clear(&self, target: &Target, path: &Path) -> Result<(), ControlError> {
-        let kind = match fs::symlink_metadata(path) {
-            Ok(metadata) => metadata.file_type(),
+    /// Removes a stale socket only when no server listens on it.
+    pub fn clear(&self, _target: &Target, path: &Path) -> Result<(), ControlError> {
+        let before = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(ControlError::Io(error)),
         };
-        if !kind.is_socket() {
+        if !before.file_type().is_socket() {
             return Err(ControlError::Occupied(path.to_owned()));
         }
-        if self.alive(target) {
-            return Ok(());
+        match open_control_socket(path) {
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {}
+            Err(error) => return Err(ControlError::Io(error)),
+        }
+        match fs::symlink_metadata(path) {
+            Ok(after) if before.dev() == after.dev() && before.ino() == after.ino() => {}
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(ControlError::Io(error)),
         }
         match fs::remove_file(path) {
             Ok(()) => {
@@ -298,6 +314,40 @@ fn quote(word: &str) -> String {
     } else {
         format!("'{}'", word.replace('\'', r"'\''"))
     }
+}
+
+pub(crate) fn open_control_socket(path: &Path) -> io::Result<UnixStream> {
+    let socket = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+        None,
+    )?;
+    connect(&socket, &SocketAddrUnix::new(path)?)?;
+    Ok(socket.into())
+}
+
+/// Runs a local OpenSSH control command without waiting beyond the caller's deadline.
+pub(crate) fn local_command(
+    command: &mut Command,
+    cancel: &AtomicBool,
+    deadline: Instant,
+) -> Option<ExitStatus> {
+    let mut child = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .ok()?;
+    while child.try_wait().is_ok_and(|status| status.is_none()) {
+        if Instant::now() >= deadline || cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    child.wait().ok()
 }
 
 #[cfg(test)]
@@ -461,6 +511,23 @@ mod tests {
             control.clear(&target(), &path),
             Err(ControlError::Occupied(_))
         ));
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn cleanup_leaves_a_listening_socket_that_does_not_answer_check() {
+        let root = scratch("slow-socket");
+        fs::create_dir_all(&root).expect("created");
+        let control = ControlPath::new(format!("{}/%C", root.display())).expect("valid");
+        let target = target();
+        let path = control.socket(&target).expect("ssh -G");
+        let listener = UnixListener::bind(&path).expect("listening");
+        assert!(!control.alive(&target), "listener does not answer OpenSSH");
+        control
+            .clear(&target, &path)
+            .expect("checked existing socket");
+        assert!(path.exists(), "the other listener still owns its socket");
+        drop(listener);
         fs::remove_dir_all(root).expect("cleanup");
     }
 

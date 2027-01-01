@@ -95,6 +95,7 @@ cat >/etc/ssh/sshable-sshd_config <<CONFIG
 ListenAddress 127.0.0.1
 # The reconnect test cuts this address off with a firewall rule, leaving the other tests alone.
 ListenAddress 127.0.0.2
+ListenAddress 127.0.0.3
 Port ${port}
 HostKey ${hostkey}
 PidFile /run/sshable-sshd.pid

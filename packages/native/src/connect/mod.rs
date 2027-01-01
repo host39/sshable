@@ -43,8 +43,11 @@ use crate::connect::broker::{Broker, Notes, Session};
 use crate::connect::helper::{BROKER, KNOWN};
 #[cfg(target_os = "linux")]
 use crate::connect::owned::{OwnedMaster, Ownership};
+use crate::connect::peer::Peer;
 use crate::connect::watch::Watch;
-use crate::control::{ControlError, ControlPath, Target, secure};
+use crate::control::{
+    ControlError, ControlPath, Target, local_command, open_control_socket, secure,
+};
 use crate::fido::{FidoError, SecurityKeys};
 use crate::folders;
 use crate::store::{Host, Key, KeyKind, Totp, item_id};
@@ -168,6 +171,8 @@ enum Phase {
     Probing,
     /// A worker signs in again.
     Busy,
+    /// A host edit is closing the master for the old target.
+    Retiring,
     /// The next attempt is due at this time.
     Waiting(Instant),
     /// The store is locked; waits for [`Connections::check`].
@@ -200,6 +205,19 @@ struct Task {
     control: ControlPath,
     signed_in: Option<SystemTime>,
     job: Job,
+}
+
+/// Schedules a replacement after this generation has finished using its socket.
+struct Generation<'a> {
+    shared: &'a Shared,
+    id: &'a str,
+    cancel: &'a Arc<AtomicBool>,
+}
+
+impl Drop for Generation<'_> {
+    fn drop(&mut self) {
+        self.shared.finish_retiring(self.id, self.cancel);
+    }
 }
 
 /// Why a host could not be enabled or tested. The text is for the person; it never holds a
@@ -389,12 +407,15 @@ impl Connections {
             );
             attempt
         };
+        let _generation = Generation {
+            shared: &self.shared,
+            id,
+            cancel: &cancel,
+        };
         let result =
             (self.shared.logins)(id).and_then(|login| self.shared.sign_in(login, control, &cancel));
         let mut hosts = self.shared.hosts();
-        let entry = hosts
-            .get_mut(id)
-            .filter(|entry| Arc::ptr_eq(&entry.cancel, &cancel));
+        let entry = hosts.get_mut(id).filter(|entry| entry.active(&cancel));
         match (result, entry) {
             (Ok(master), Some(entry)) => {
                 entry.phase = Phase::Up(master);
@@ -500,6 +521,34 @@ impl Connections {
         self.shared.signal.notify_all();
     }
 
+    /// Closes the previous target and signs in again with the saved details.
+    pub fn replace_host(&self, id: &str) {
+        let (cancel, old) = {
+            let mut hosts = self.shared.hosts();
+            let Some(entry) = hosts.get_mut(id) else {
+                return;
+            };
+            if matches!(entry.phase, Phase::Retiring) {
+                return;
+            }
+            entry.cancel.store(true, Ordering::Release);
+            entry.check_requested = false;
+            entry.signed_in = None;
+            (
+                Arc::clone(&entry.cancel),
+                std::mem::replace(&mut entry.phase, Phase::Retiring),
+            )
+        };
+        match old {
+            Phase::Starting | Phase::Busy | Phase::Probing => {}
+            Phase::Up(master) => {
+                stop(master);
+                self.shared.finish_retiring(id, &cancel);
+            }
+            _ => self.shared.finish_retiring(id, &cancel),
+        }
+    }
+
     /// Closes this connection on lock, preserving its retry history for the next unlock.
     pub fn suspend(&self, id: &str) {
         let master = {
@@ -590,6 +639,17 @@ impl Shared {
         self.hosts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn finish_retiring(&self, id: &str, cancel: &Arc<AtomicBool>) {
+        if let Some(entry) = self.hosts().get_mut(id).filter(|entry| {
+            Arc::ptr_eq(&entry.cancel, cancel) && matches!(entry.phase, Phase::Retiring)
+        }) {
+            entry.cancel = Arc::new(AtomicBool::new(false));
+            entry.check_requested = true;
+            entry.phase = Phase::Waiting(Instant::now());
+            self.signal.notify_all();
+        }
+    }
+
     fn workers(&self) -> MutexGuard<'_, Vec<JoinHandle<()>>> {
         self.workers.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -628,7 +688,7 @@ impl Shared {
                         tracing::warn!(host_id = %id, "native.connection.dropped");
                         false
                     }
-                    Phase::Up(_) if moved || checked || requested => true,
+                    Phase::Up(_) if moved || checked => true,
                     Phase::Waiting(due) if *due <= now || moved || checked || requested => false,
                     Phase::Locked if moved || checked || requested => false,
                     Phase::Stopped if requested => false,
@@ -683,14 +743,16 @@ impl Shared {
             signed_in,
             job,
         } = task;
+        let _generation = Generation {
+            shared: self,
+            id: &id,
+            cancel: &cancel,
+        };
         let dead = match job {
             Job::Probe(master) => {
                 if answers(&master, &cancel) {
                     let mut hosts = self.hosts();
-                    match hosts
-                        .get_mut(&id)
-                        .filter(|entry| Arc::ptr_eq(&entry.cancel, &cancel))
-                    {
+                    match hosts.get_mut(&id).filter(|entry| entry.active(&cancel)) {
                         Some(entry) => entry.phase = Phase::Up(master),
                         None => {
                             drop(hosts);
@@ -703,7 +765,7 @@ impl Shared {
                 if let Some(entry) = self
                     .hosts()
                     .get_mut(&id)
-                    .filter(|entry| Arc::ptr_eq(&entry.cancel, &cancel))
+                    .filter(|entry| entry.active(&cancel))
                 {
                     entry.phase = Phase::Busy;
                 }
@@ -725,10 +787,7 @@ impl Shared {
                 .and_then(|login| self.sign_in(login, &control, &cancel))
         });
         let mut hosts = self.hosts();
-        let Some(entry) = hosts
-            .get_mut(&id)
-            .filter(|entry| Arc::ptr_eq(&entry.cancel, &cancel))
-        else {
+        let Some(entry) = hosts.get_mut(&id).filter(|entry| entry.active(&cancel)) else {
             drop(hosts);
             if let Ok(master) = result {
                 stop(master);
@@ -802,7 +861,7 @@ impl Shared {
             host_keys,
         } = login;
         let path = control.prepare(&target)?;
-        if control.alive(&target) {
+        if path.exists() {
             return Err(ConnectError::AlreadyOpen(path));
         }
         let owner = Arc::new(AtomicU32::new(0));
@@ -954,9 +1013,13 @@ impl Shared {
 }
 
 impl Entry {
+    fn active(&self, cancel: &Arc<AtomicBool>) -> bool {
+        Arc::ptr_eq(&self.cancel, cancel) && !matches!(self.phase, Phase::Retiring)
+    }
+
     fn suspend(&mut self) -> Option<Master> {
         self.check_requested = false;
-        if matches!(self.phase, Phase::Stopped) {
+        if matches!(self.phase, Phase::Stopped | Phase::Retiring) {
             return None;
         }
         self.cancel.store(true, Ordering::Release);
@@ -1018,7 +1081,7 @@ impl Entry {
                 reason: self.reason.clone().unwrap_or_default(),
                 retrying: true,
             },
-            Phase::Busy | Phase::Waiting(_) => State::Reconnecting {
+            Phase::Busy | Phase::Retiring | Phase::Waiting(_) => State::Reconnecting {
                 reason: self.reason.clone(),
             },
         }
@@ -1157,7 +1220,7 @@ fn wait(
             return Outcome::Exited;
         }
         // The master listens only after it signed in.
-        if path.exists() && control.alive(target) {
+        if owns_control_socket(path, child.id()) && control.alive(target) {
             return Outcome::Up;
         }
         if stop() {
@@ -1173,29 +1236,40 @@ fn wait(
 /// Whether `master` still reaches its host: `true` runs there through the socket within
 /// [`PROBE`]. Any answer counts, even a refusal to run it; only silence means the link is dead.
 fn answers(master: &Master, cancel: &AtomicBool) -> bool {
-    let mut command = master.control.ssh(
-        &master.target,
-        &["-o", "ControlMaster=no", "-o", "BatchMode=yes", "-T"],
-    );
-    command
-        .arg("true")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
-    let Ok(mut child) = command.spawn() else {
-        return true;
-    };
     let deadline = Instant::now() + PROBE;
-    while running(&mut child) {
-        if Instant::now() > deadline || cancel.load(Ordering::Acquire) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return cancel.load(Ordering::Acquire);
-        }
-        std::thread::sleep(POLL);
+    if !master.owns_socket() {
+        return false;
     }
-    let _ = child.wait();
-    true
+    let mut check = master.control.ssh(&master.target, &["-O", "check"]);
+    if !local_command(&mut check, cancel, deadline).is_some_and(|result| result.success()) {
+        return false;
+    }
+    let mut probe = master.control.ssh(
+        &master.target,
+        &[
+            "-o",
+            "ControlMaster=no",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ProxyCommand=false",
+            "-T",
+        ],
+    );
+    probe.arg("true");
+    local_command(&mut probe, cancel, deadline).is_some() && master.owns_socket()
+}
+
+impl Master {
+    fn owns_socket(&self) -> bool {
+        owns_control_socket(&self.path, self.child.id())
+    }
+}
+
+fn owns_control_socket(path: &Path, pid: u32) -> bool {
+    open_control_socket(path)
+        .and_then(|stream| Peer::of(&stream))
+        .is_ok_and(|peer| peer.mine() && peer.process == pid)
 }
 
 /// How long to wait before reconnect attempt `failures + 1`: 2, 4, 8 and 16 seconds, then
@@ -1230,15 +1304,13 @@ fn drain(child: &mut Child) -> std::thread::JoinHandle<String> {
 
 /// Asks the master to exit, kills it when it does not, and removes its socket.
 fn stop(mut master: Master) {
-    let _ = master
-        .control
-        .ssh(&master.target, &["-O", "exit"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
     let deadline = Instant::now() + EXIT;
-    while running(&mut master.child) && Instant::now() < deadline {
-        std::thread::sleep(POLL);
+    if master.owns_socket() {
+        let mut exit = master.control.ssh(&master.target, &["-O", "exit"]);
+        let _ = local_command(&mut exit, &AtomicBool::new(false), deadline);
+        while running(&mut master.child) && Instant::now() < deadline {
+            std::thread::sleep(POLL);
+        }
     }
     if running(&mut master.child) {
         let _ = master.child.kill();
