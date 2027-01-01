@@ -92,7 +92,8 @@ One JSON document with unknown fields refused:
 
 ### Rollback and Copies
 
-- A machine that has seen epoch N of a store refuses a file of that store with a lower epoch (`VaultError::Rollback`) and shows that the file is older than the one last opened here, with a deliberate **Open Anyway** that resets the memory. A first open on a new machine cannot detect a rollback (trust on first use, as RSAuth says).
+- A machine that has seen epoch N of a store refuses a file of that store with a lower epoch (`VaultError::Rollback`) and shows that the file is older than the one last opened here, with a deliberate **Open Anyway** that updates history only after the credential succeeds. A first open on a new machine cannot detect a rollback (trust on first use, as RSAuth says).
+- If `seen.json` cannot be read and SSHable has no epoch in memory, the window asks for **Open Anyway**. After a successful unlock, invalid contents are preserved beside `seen.json` and history is rebuilt. If a history write fails, the store stays open, reports the failure, and retains the accepted epoch in memory until quit.
 - There is no sync. Two machines editing copies of one store make two diverging files with the same store id; SSHable does not merge them before 1.0.0 and warns on export that the copy is separate from then on (#20).
 
 ### Memory and Locking

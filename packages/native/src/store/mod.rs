@@ -67,11 +67,19 @@ const STORE_ID_BYTES: usize = 16;
 pub struct Store {
     path: PathBuf,
     seen: Seen,
+    seen_epoch: Option<i64>,
+    reset_seen: bool,
+    seen_warning: Option<SeenWarning>,
     cost: Cost,
     file: StoreFile,
     revision: [u8; 32],
     open: Option<Box<Open>>,
     _lock: Lock,
+}
+
+enum SeenWarning {
+    SaveFailed,
+    Preserved(PathBuf),
 }
 
 /// The unlocked state: the data key and the body, both wiped when dropped. Boxed, so its
@@ -137,9 +145,12 @@ impl Store {
         };
         let bytes = encode(&file)?;
         write_store(path, &bytes, false, None)?;
-        let store = Self {
+        let mut store = Self {
             path: path.to_owned(),
             seen,
+            seen_epoch: None,
+            reset_seen: false,
+            seen_warning: None,
             cost,
             file,
             revision: Sha256::digest(&bytes).into(),
@@ -159,6 +170,9 @@ impl Store {
         Ok(Self {
             path: path.to_owned(),
             seen,
+            seen_epoch: None,
+            reset_seen: false,
+            seen_warning: None,
             cost,
             file,
             revision: Sha256::digest(&bytes).into(),
@@ -175,7 +189,7 @@ impl Store {
             if !self.is_locked() {
                 return Err(StoreError::Changed);
             }
-            self.file = StoreFile::parse(&bytes)?;
+            self.use_file(StoreFile::parse(&bytes)?);
             self.revision = revision;
             return Ok(true);
         }
@@ -198,9 +212,18 @@ impl Store {
         let bytes = fs::read(path)?;
         let file = StoreFile::parse(&bytes)?;
         self.lock();
-        self.file = file;
+        self.use_file(file);
         self.revision = Sha256::digest(&bytes).into();
         Ok(true)
+    }
+
+    fn use_file(&mut self, file: StoreFile) {
+        if file.store != self.file.store {
+            self.seen_epoch = None;
+            self.reset_seen = false;
+            self.seen_warning = None;
+        }
+        self.file = file;
     }
 
     pub fn is_locked(&self) -> bool {
@@ -208,16 +231,16 @@ impl Store {
     }
 
     /// Opens the data key and the body with the store password. A store this machine saw at a
-    /// higher epoch is refused ([`StoreError::Rollback`]) until [`Store::forget_seen`]. On a
+    /// higher epoch is refused ([`StoreError::Rollback`]). On a
     /// machine that unlocks in under half a second the password slot gets more passes.
     pub fn unlock(&mut self, password: &str) -> Result<(), StoreError> {
         self.refresh_for_unlock()?;
-        self.unlock_loaded(password)
+        self.unlock_loaded(password, false)
     }
 
-    pub(crate) fn unlock_loaded(&mut self, password: &str) -> Result<(), StoreError> {
+    pub(crate) fn unlock_loaded(&mut self, password: &str, anyway: bool) -> Result<(), StoreError> {
         let slot = self.password()?.clone();
-        let seen = self.seen.get(&self.file.store)?;
+        let seen = self.checked_epoch(anyway)?;
         let started = Instant::now();
         let keys = unlock(
             &self.file.vault,
@@ -226,7 +249,7 @@ impl Store {
             seen,
         )?;
         let elapsed = started.elapsed();
-        self.unlock_with(keys)?;
+        self.unlock_with(keys, anyway)?;
         if let Some(kdf) = slot.kdf
             && let Some(passes) = self.cost.raise(kdf.t, elapsed)
             && let Err(error) = self.rewrap(&slot.id, password, passes, kdf)
@@ -239,23 +262,59 @@ impl Store {
 
     /// Opens the body with `keys`, which a hardware key unwrapped from this store's
     /// [`Store::vault`] (#15).
-    pub(crate) fn unlock_with(&mut self, keys: Keys) -> Result<(), StoreError> {
-        self.check_revision()?;
-        let body = open_body(&keys, &self.file)?;
-        self.seen.record(&self.file.store, self.file.vault.epoch)?;
-        self.check_revision()?;
-        self.open = Some(Open::new(keys, body));
+    pub(crate) fn unlock_with(&mut self, keys: Keys, anyway: bool) -> Result<(), StoreError> {
+        self.open = Some(self.authenticated(keys)?);
+        self.reset_seen |= anyway;
+        self.remember();
         tracing::info!(epoch = self.file.vault.epoch, "native.store.unlocked");
         Ok(())
     }
 
+    fn authenticated(&self, keys: Keys) -> Result<Box<Open>, StoreError> {
+        self.check_revision()?;
+        let body = open_body(&keys, &self.file)?;
+        self.check_revision()?;
+        Ok(Open::new(keys, body))
+    }
+
     /// The store's id, its header and the newest epoch seen here: what a hardware key unlocks.
     pub(crate) fn vault(&self) -> Result<(String, Header, Option<i64>), StoreError> {
+        self.vault_for_unlock(false)
+    }
+
+    pub(crate) fn vault_for_unlock(
+        &self,
+        anyway: bool,
+    ) -> Result<(String, Header, Option<i64>), StoreError> {
         Ok((
             self.file.store.clone(),
             self.file.vault.clone(),
-            self.seen.get(&self.file.store)?,
+            self.checked_epoch(anyway)?,
         ))
+    }
+
+    fn checked_epoch(&self, anyway: bool) -> Result<Option<i64>, StoreError> {
+        if anyway {
+            return Ok(None);
+        }
+        if self.reset_seen {
+            return Ok(self.seen_epoch);
+        }
+        match self.seen.get(&self.file.store) {
+            Ok(disk) => Ok(disk.max(self.seen_epoch)),
+            Err(_) if self.seen_epoch.is_some() => Ok(self.seen_epoch),
+            Err(_) => Err(StoreError::SeenUnavailable),
+        }
+    }
+
+    pub(crate) fn seen_warning(&self) -> Option<String> {
+        self.seen_warning.as_ref().map(|warning| match warning {
+            SeenWarning::SaveFailed => "SSHable could not save seen.json. Rollback history is available in memory until SSHable quits.".to_owned(),
+            SeenWarning::Preserved(path) => format!(
+                "SSHable rebuilt seen.json and kept the unreadable copy at {}.",
+                path.display()
+            ),
+        })
     }
 
     /// The data key, to wrap it for a new hardware key while the store stays usable.
@@ -450,13 +509,18 @@ impl Store {
     /// forgotten one.
     pub fn recover(&mut self, key: &str, new: &str) -> Result<(), StoreError> {
         self.refresh_for_unlock()?;
-        self.recover_loaded(key, new)
+        self.recover_loaded(key, new, false)
     }
 
-    pub(crate) fn recover_loaded(&mut self, key: &str, new: &str) -> Result<(), StoreError> {
+    pub(crate) fn recover_loaded(
+        &mut self,
+        key: &str,
+        new: &str,
+        anyway: bool,
+    ) -> Result<(), StoreError> {
         let key = RecoveryKey::parse(key)?;
         let slot = self.recovery().ok_or(StoreError::NotFound)?;
-        let seen = self.seen.get(&self.file.store)?;
+        let seen = self.checked_epoch(anyway)?;
         let keys = unlock(&self.file.vault, &slot.id, &Secret::RecoveryKey(&key), seen).map_err(
             |error| match StoreError::from(error) {
                 StoreError::WrongPassword => {
@@ -470,8 +534,14 @@ impl Store {
         // A password that is too short is refused before the store opens.
         let params = self.cost.params(&mut OsRandom);
         let slot = password_slot(&keys, &self.cost, &id, new, params)?;
-        let was_locked = self.is_locked();
-        self.unlock_with(keys)?;
+        let recovered = self.authenticated(keys)?;
+        let previous_open = self.open.replace(recovered);
+        let previous_epoch = self.seen_epoch;
+        let previous_reset = self.reset_seen;
+        if anyway {
+            self.seen_epoch = Some(self.file.vault.epoch);
+            self.reset_seen = true;
+        }
         if let Err(error) = self.commit(
             |changes| match old {
                 Some(_) => changes.replace(slot),
@@ -480,9 +550,9 @@ impl Store {
             None,
             true,
         ) {
-            if was_locked {
-                self.lock();
-            }
+            self.open = previous_open;
+            self.seen_epoch = previous_epoch;
+            self.reset_seen = previous_reset;
             return Err(error);
         }
         tracing::info!(epoch = self.file.vault.epoch, "native.store.recovered");
@@ -618,12 +688,6 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets the newest epoch this machine saw of this store, so an older copy unlocks
-    /// (Open Anyway after [`StoreError::Rollback`]).
-    pub fn forget_seen(&self) -> Result<(), StoreError> {
-        Ok(self.seen.forget(&self.file.store)?)
-    }
-
     fn password(&self) -> Result<&Slot, StoreError> {
         self.file
             .vault
@@ -664,7 +728,7 @@ impl Store {
         body: Option<Body>,
         slots: bool,
     ) -> Result<(), StoreError> {
-        let seen = self.seen.get(&self.file.store)?;
+        let seen = self.checked_epoch(false)?;
         let open = self.open.as_mut().ok_or(StoreError::Locked)?;
         let (_, vault) = change(open.keys.change(&self.file.vault, seen)).finish()?;
         let sealed = seal(
@@ -693,9 +757,27 @@ impl Store {
 
     /// Records the epoch just written. The change is on disk by now, so a failure here must not
     /// report it as failed (a new recovery key would be lost); the next unlock records it.
-    fn remember(&self) {
-        if let Err(error) = self.seen.record(&self.file.store, self.file.vault.epoch) {
-            tracing::warn!(error = %error, "native.store.seen.record-failed");
+    fn remember(&mut self) {
+        let epoch = self.file.vault.epoch;
+        self.seen_epoch = Some(epoch);
+        let result = if self.reset_seen {
+            self.seen.replace(&self.file.store, epoch)
+        } else {
+            self.seen.record(&self.file.store, epoch).map(|()| None)
+        };
+        match result {
+            Ok(preserved) => {
+                self.reset_seen = false;
+                if let Some(path) = preserved {
+                    self.seen_warning = Some(SeenWarning::Preserved(path));
+                } else if matches!(self.seen_warning, Some(SeenWarning::SaveFailed)) {
+                    self.seen_warning = None;
+                }
+            }
+            Err(error) => {
+                self.seen_warning = Some(SeenWarning::SaveFailed);
+                tracing::warn!(kind = ?error.kind(), "native.store.seen.record-failed");
+            }
         }
     }
 }

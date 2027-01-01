@@ -244,15 +244,12 @@ impl App {
     }
 
     /// Unlocks the store; the caller then turns the [`App::waiting`] hosts back on. `anyway`
-    /// first forgets the newer copy this machine saw (Open Anyway, ADR-002).
+    /// accepts this copy after successful authentication (Open Anyway, ADR-002).
     pub fn unlock(&self, password: &str, anyway: bool) -> Result<(), Failure> {
         let mut store = self.store();
         let opened = store.as_mut().ok_or(StoreError::Locked)?;
         self.refresh_for_unlock(opened)?;
-        if anyway {
-            opened.forget_seen()?;
-        }
-        opened.unlock_loaded(password)?;
+        opened.unlock_loaded(password, anyway)?;
         self.connections.resume(&self.settings().control_path);
         Ok(())
     }
@@ -264,13 +261,10 @@ impl App {
             let mut store = self.store();
             let opened = store.as_mut().ok_or(StoreError::Locked)?;
             self.refresh_for_unlock(opened)?;
-            if anyway {
-                opened.forget_seen()?;
-            }
             let cancel = self.request();
             (
                 self.connections.track_key_request(&cancel)?,
-                opened.vault()?,
+                opened.vault_for_unlock(anyway)?,
                 cancel,
             )
         };
@@ -284,7 +278,7 @@ impl App {
         store
             .as_mut()
             .ok_or(StoreError::Locked)?
-            .unlock_with(keys)?;
+            .unlock_with(keys, anyway)?;
         self.connections.resume(&self.settings().control_path);
         Ok(())
     }
@@ -501,10 +495,7 @@ impl App {
         let mut store = self.store();
         let opened = store.as_mut().ok_or(StoreError::Locked)?;
         self.refresh_for_unlock(opened)?;
-        if anyway {
-            opened.forget_seen()?;
-        }
-        opened.recover_loaded(key, new)?;
+        opened.recover_loaded(key, new, anyway)?;
         self.connections.resume(&self.settings().control_path);
         Ok(())
     }

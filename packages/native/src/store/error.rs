@@ -27,6 +27,8 @@ pub enum StoreError {
     Changed,
     /// The file is older than the one last opened on this machine.
     Rollback,
+    /// The state file needed to check for a rollback cannot be read.
+    SeenUnavailable,
     /// The form's input cannot be stored; the text says why.
     Invalid(&'static str),
     /// No host, key or quick secret has the given id.
@@ -63,6 +65,9 @@ impl fmt::Display for StoreError {
             ),
             Self::Rollback => formatter
                 .write_str("This store file is older than the one last opened on this computer."),
+            Self::SeenUnavailable => formatter.write_str(
+                "SSHable could not read seen.json to check whether this copy is current. Choose Open Anyway only if you trust this copy.",
+            ),
             Self::Invalid(reason) => formatter.write_str(reason),
             Self::NotFound => formatter.write_str("That item is no longer in the store."),
             Self::InUse => {

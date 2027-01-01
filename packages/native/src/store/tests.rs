@@ -210,7 +210,7 @@ fn a_second_instance_cannot_open_the_store() {
 }
 
 #[test]
-fn an_older_copy_is_refused_until_forgotten() {
+fn an_older_copy_is_refused_until_open_anyway_succeeds() {
     let scratch = Scratch::new("rollback");
     let mut store = scratch.create();
     store.save(homelab()).expect("saved");
@@ -221,8 +221,12 @@ fn an_older_copy_is_refused_until_forgotten() {
 
     let mut store = scratch.open();
     assert!(matches!(store.unlock(PASSWORD), Err(StoreError::Rollback)));
-    store.forget_seen().expect("forgotten");
-    store.unlock(PASSWORD).expect("open anyway");
+    assert!(matches!(
+        store.unlock_loaded(OTHER, true),
+        Err(StoreError::WrongPassword)
+    ));
+    assert!(matches!(store.unlock(PASSWORD), Err(StoreError::Rollback)));
+    store.unlock_loaded(PASSWORD, true).expect("open anyway");
     assert_eq!(store.body().expect("open"), &homelab());
 }
 
@@ -301,7 +305,6 @@ fn a_changed_file_does_not_unlock() {
         let mut store = scratch.open();
         let error = store.unlock(PASSWORD).expect_err("refused");
         assert!(matches!(error, StoreError::Damaged), "{error:?}");
-        scratch.seen().forget(&changed.store).expect("reset");
     }
 }
 
@@ -800,5 +803,124 @@ fn keeps_the_previous_copy_when_a_replacement_is_detected_during_save() {
     assert_eq!(
         fs::read(previous).expect("previous copy kept"),
         previous_bytes
+    );
+}
+
+#[test]
+fn an_unreadable_rollback_file_needs_acknowledgment_before_it_is_preserved() {
+    for (name, bytes) in [("empty", &b""[..]), ("cut-off", &b"{\"partial\":"[..])] {
+        let scratch = Scratch::new(name);
+        drop(scratch.create());
+        let history = scratch.0.join("state/seen.json");
+        fs::write(&history, bytes).expect("damage rollback history");
+        let mut store = scratch.open();
+        assert!(matches!(
+            store.unlock(PASSWORD),
+            Err(StoreError::SeenUnavailable)
+        ));
+        assert!(matches!(
+            store.unlock_loaded(OTHER, true),
+            Err(StoreError::WrongPassword)
+        ));
+        assert_eq!(fs::read(&history).expect("unmodified"), bytes);
+
+        store
+            .unlock_loaded(PASSWORD, true)
+            .expect("explicit unlock");
+        let warning = store.seen_warning().expect("preservation warning");
+        let preserved = fs::read_dir(history.parent().expect("state directory"))
+            .expect("state entries")
+            .filter_map(Result::ok)
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("seen.json.damaged-")
+            })
+            .expect("unreadable copy preserved");
+        assert!(warning.contains("seen.json"));
+        assert_eq!(fs::read(preserved.path()).expect("preserved bytes"), bytes);
+        assert!(
+            scratch
+                .seen()
+                .get(&store.file.store)
+                .expect("new history")
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn a_failed_rollback_write_keeps_the_store_open_and_uses_the_epoch_in_memory() {
+    let scratch = Scratch::new("history-write");
+    let mut store = scratch.create();
+    store.save(homelab()).expect("saved");
+    let older = fs::read(scratch.store()).expect("older");
+    store.save(Body::default()).expect("newer");
+    drop(store);
+    fs::write(scratch.store(), older).expect("older restored");
+    let blocked = scratch.0.join("state/seen.json.new");
+    fs::create_dir(&blocked).expect("prevent writing seen.json");
+
+    let mut store = scratch.open();
+    store
+        .unlock_loaded(PASSWORD, true)
+        .expect("store stays open");
+    assert!(
+        store
+            .seen_warning()
+            .expect("write warning")
+            .contains("seen.json")
+    );
+    store.save(homelab()).expect("in-memory epoch allows save");
+    store.lock();
+    store
+        .unlock(PASSWORD)
+        .expect("in-memory epoch allows another unlock");
+    fs::remove_dir(blocked).expect("restore history writes");
+    store
+        .save(Body::default())
+        .expect("history saved on next change");
+    assert_eq!(store.seen_warning(), None);
+}
+
+#[test]
+fn failed_rebuild_leaves_invalid_history_visible_after_restart() {
+    let scratch = Scratch::new("history-rebuild-write");
+    drop(scratch.create());
+    let history = scratch.0.join("state/seen.json");
+    fs::write(&history, b"{").expect("damage history");
+    let blocked = sibling(&history, ".new");
+    fs::create_dir(&blocked).expect("prevent writing seen.json");
+    let mut store = scratch.open();
+    store
+        .unlock_loaded(PASSWORD, true)
+        .expect("store unlocks despite history write failure");
+    assert_eq!(
+        fs::read(&history).expect("unreadable history remains"),
+        b"{"
+    );
+    assert!(
+        store
+            .seen_warning()
+            .expect("warning")
+            .contains("could not save seen.json")
+    );
+    drop(store);
+
+    let mut reopened = scratch.open();
+    assert!(matches!(
+        reopened.unlock(PASSWORD),
+        Err(StoreError::SeenUnavailable)
+    ));
+    fs::remove_dir(blocked).expect("restore history writes");
+    reopened
+        .unlock_loaded(PASSWORD, true)
+        .expect("history rebuilt");
+    assert!(
+        reopened
+            .seen_warning()
+            .expect("preservation warning")
+            .contains("unreadable copy")
     );
 }

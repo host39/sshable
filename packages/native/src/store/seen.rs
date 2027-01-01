@@ -7,7 +7,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::folders;
-use crate::store::file::write_atomic;
+use crate::store::file::{sibling, write_atomic};
+use crate::store::item_id;
 
 #[derive(Clone, Debug)]
 pub struct Seen {
@@ -36,18 +37,33 @@ impl Seen {
     /// Remembers `epoch` of `store` unless a higher one is already remembered.
     pub fn record(&self, store: &str, epoch: i64) -> io::Result<()> {
         let mut epochs = self.load()?;
-        let entry = epochs.entry(store.to_owned()).or_insert(epoch);
-        *entry = (*entry).max(epoch);
+        if epochs.get(store).is_some_and(|previous| *previous >= epoch) {
+            return Ok(());
+        }
+        epochs.insert(store.to_owned(), epoch);
         self.save(&epochs)
     }
 
-    /// Forgets `store`, so its next unlock accepts an older file (Open Anyway).
-    pub fn forget(&self, store: &str) -> io::Result<()> {
-        let mut epochs = self.load()?;
-        if epochs.remove(store).is_some() {
-            self.save(&epochs)?;
+    /// Records an explicitly accepted version. Keep unreadable contents for troubleshooting.
+    pub(crate) fn replace(&self, store: &str, epoch: i64) -> io::Result<Option<PathBuf>> {
+        let (mut epochs, preserved) = match self.load() {
+            Ok(epochs) => (epochs, None),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                let preserved = sibling(&self.path, &format!(".damaged-{}", item_id()));
+                write_atomic(&preserved, &fs::read(&self.path)?)?;
+                (BTreeMap::new(), Some(preserved))
+            }
+            Err(error) => return Err(error),
+        };
+        if epochs.insert(store.to_owned(), epoch) != Some(epoch)
+            && let Err(error) = self.save(&epochs)
+        {
+            if let Some(path) = &preserved {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error);
         }
-        Ok(())
+        Ok(preserved)
     }
 
     fn save(&self, epochs: &BTreeMap<String, i64>) -> io::Result<()> {
@@ -58,7 +74,8 @@ impl Seen {
 
 fn read(path: &Path) -> io::Result<BTreeMap<String, i64>> {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(error) => Err(error),
     }
