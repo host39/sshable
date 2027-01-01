@@ -19,13 +19,23 @@ pub(crate) const KNOWN: &str = "--known";
 /// first in `main`, before logging or a window.
 pub fn helper() -> Option<i32> {
     let socket = std::env::var_os(BROKER)?;
-    let argument = std::env::args_os()
-        .nth(1)
+    let mut arguments = std::env::args_os().skip(1);
+    let argument = arguments
+        .next()
         .map(|argument| argument.to_string_lossy().into_owned())
         .unwrap_or_default();
     let known = argument == KNOWN;
     let request = if known {
-        "known\n".to_owned()
+        let offered: Vec<_> = arguments.take(3).collect();
+        match offered.as_slice() {
+            [phase, algorithm, key] => format!(
+                "known\n{}\n{} {}",
+                phase.to_string_lossy(),
+                algorithm.to_string_lossy(),
+                key.to_string_lossy()
+            ),
+            _ => "known\n".to_owned(),
+        }
     } else {
         format!("ask\n{argument}")
     };

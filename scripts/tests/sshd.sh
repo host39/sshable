@@ -28,10 +28,12 @@ totp="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 fixture="${root}/packages/native/tests/fixtures/ed25519-passphrase"
 token="${root}/packages/native/tests/fixtures/p256-token.pem"
 
-for user in sshable-pw sshable-retry sshable-totp sshable-key sshable-sk sshable-token; do
+for user in sshable-pw sshable-retry sshable-banner sshable-totp sshable-key sshable-sk sshable-token; do
   id "${user}" >/dev/null 2>&1 || useradd --create-home --shell /bin/sh "${user}"
   echo "${user}:${password}" | chpasswd
 done
+
+printf '%s\n' 'SSHable integration test environment.' >/run/sshable-test-banner
 
 home="$(getent passwd sshable-totp | cut -d: -f6)"
 printf '%s\n" WINDOW_SIZE 3\n" TOTP_AUTH\n' "${totp}" >"${home}/.google_authenticator"
@@ -108,6 +110,8 @@ Match User sshable-key,sshable-sk,sshable-token
   AuthenticationMethods publickey
 Match User sshable-retry
   MaxAuthTries 1
+Match User sshable-banner
+  Banner /run/sshable-test-banner
 CONFIG
 
 # OpenSSH 9.8 and newer refuse an address for a while after failed sign-ins, which the failure

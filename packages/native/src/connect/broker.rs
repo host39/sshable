@@ -21,12 +21,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
 use crate::connect::peer::{Peer, parent_of};
-use crate::store::Totp;
+use crate::store::{Totp, fingerprint, normalize};
 
 /// The longest request a helper may send: a prompt, in bytes.
 const REQUEST_LIMIT: u64 = 4096;
-/// The longest prompt text kept for the person when SSHable refuses it, in characters.
-const PROMPT_LENGTH: usize = 200;
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// How `ssh` asks for a PKCS#11 token's PIN, exactly.
 const PIN_PROMPT: &str = "Enter PIN for ";
@@ -48,8 +46,10 @@ pub(crate) struct Notes {
     pub passwords: u8,
     pub codes: u8,
     pub pins: u8,
-    /// The text of a prompt SSHable did not answer.
-    pub refused: Option<String>,
+    /// The broker declined a request for a sign-in answer.
+    pub refused: bool,
+    /// An untrusted public key for this connection, as supplied by OpenSSH.
+    pub untrusted_key: Option<String>,
 }
 
 impl Notes {
@@ -212,6 +212,12 @@ impl Session {
             return None;
         }
         if kind == "known" {
+            if let Some(("HOSTNAME" | "ADDRESS", offered)) = prompt.split_once('\n')
+                && let Some(key) = normalize(offered)
+                && !self.host_keys.contains(&key)
+            {
+                self.notes.untrusted_key = fingerprint(&key);
+            }
             let mut lines = Zeroizing::new(String::new());
             for key in &self.host_keys {
                 // One master asks only for its own host, so any name matches.
@@ -233,9 +239,7 @@ impl Session {
             ),
             Prompt::Unknown => None,
         };
-        if answer.is_none() && self.notes.refused.is_none() {
-            self.notes.refused = Some(prompt.trim().chars().take(PROMPT_LENGTH).collect());
-        }
+        self.notes.refused |= answer.is_none();
         answer
     }
 }
@@ -365,23 +369,15 @@ mod tests {
         assert_eq!(code.len(), 6);
         assert!(session.answer("ask", "Password: ").is_none());
         assert_eq!(session.notes.passwords, 2);
-        assert!(session.notes.refused.is_some());
+        assert!(session.notes.refused);
     }
 
     #[test]
-    fn refuses_unknown_prompts_and_keeps_their_text() {
+    fn refuses_unknown_prompts_without_retaining_their_text() {
         let mut session = session();
-        assert!(
-            session
-                .answer("ask", "Enter passphrase for key: ")
-                .is_none()
-        );
-        assert!(session.answer("ask", "PIN: ").is_none());
-        assert_eq!(
-            session.notes.refused.as_deref(),
-            Some("Enter passphrase for key:")
-        );
-        assert!(session.answer("other", "").is_none());
+        assert!(session.answer("ask", "Favorite color?").is_none());
+        assert!(session.notes.refused);
+        assert!(!session.notes.sent_secret());
     }
 
     #[test]
@@ -399,6 +395,17 @@ mod tests {
             .answer("ask", "Enter PIN for 'SoftHSM token': ")
             .expect("pin");
         assert_eq!(pin.as_str(), "123456");
+    }
+
+    #[test]
+    fn records_the_offered_public_key_from_the_host_check() {
+        let mut session = session();
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICY97hskNLsrWumY0W4NZjWIgUMCqgsBSYDzZO413CPG";
+        session.answer("known", &format!("ORDER\n{key}"));
+        assert!(session.notes.untrusted_key.is_none());
+        session.answer("known", &format!("HOSTNAME\n{key}"));
+        assert_eq!(session.notes.untrusted_key, crate::store::fingerprint(key));
     }
 
     #[test]

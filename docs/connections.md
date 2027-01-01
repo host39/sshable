@@ -61,13 +61,12 @@ The agent is a small synchronous implementation of the three agent messages a cl
 | No host key is pinned | The host has no accepted host key; Test Connection collects them first |
 | The host key changed | The server's key is not a pinned one. SSHable stops before any secret is offered and shows the offered fingerprint |
 | Wrong password, wrong TOTP code | The server asked again after SSHable answered |
-| The server asked "…" | A prompt SSHable does not answer, or a secret the host does not have |
-| Refused sign-in | `Permission denied` for another reason, such as a key the server does not accept |
+| SSHable declined a prompt | It does not answer that prompt or the host has no matching saved secret |
 | The security key did not sign | No key connected, another key, no touch, a blocked PIN or Cancel. SSHable waits for Retry |
 | Sign-in ended after sending a secret | The connection ended after SSHable answered a password, code or PIN prompt. A reconnect gets at most one automatic attempt after such a failure |
-| Cannot be reached | Connection refused, unknown name, timeout, no route |
+| SSH stopped before sending a secret | An exit such as an unavailable host or rejected public key, with no broker-supplied password, code or PIN |
 
-A failed sign-in leaves the host off and no socket behind. Logs name the host by id and the failure by a short code, never the address, the prompt or `ssh`'s output.
+A failed sign-in leaves the host off and no socket behind. The host-key fingerprint comes from the public key OpenSSH passes to the known-hosts helper. SSHable discards command output and classifies failures from local observations. Logs record the host ID and a short failure code.
 
 ## Not Yet
 

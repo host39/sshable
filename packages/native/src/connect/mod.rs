@@ -24,7 +24,7 @@ pub use crate::connect::helper::helper;
 
 use std::collections::HashMap;
 use std::fmt;
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -69,8 +69,6 @@ const PROBE: Duration = Duration::from_secs(10);
 /// Failed reconnects before the row shows Failed and retries slow down to [`SLOW`].
 const FAILED: u32 = 5;
 const SLOW: Duration = Duration::from_secs(300);
-/// The most of a master's error output kept to explain a failure, in bytes.
-const STDERR_LIMIT: usize = 8 * 1024;
 
 /// What one sign-in needs, read from the unlocked store and wiped when dropped.
 pub struct Login {
@@ -226,8 +224,8 @@ impl Drop for Generation<'_> {
 pub enum ConnectError {
     /// No host key is pinned, so nothing could be checked.
     NoHostKey,
-    /// The server's host key is not a pinned one. `offered` is its fingerprint when `ssh` printed
-    /// it. SSHable never accepts a new key on its own.
+    /// The server's host key is not pinned. `offered` is the fingerprint of the offered key.
+    /// SSHable never accepts a new key on its own.
     HostKeyChanged {
         offered: Option<String>,
     },
@@ -236,13 +234,14 @@ pub enum ConnectError {
     /// The server asked for a TOTP code a second time.
     WrongCode,
     /// The server refused the credentials.
-    Denied,
     /// The sign-in ended after askpass had returned a secret.
     EndedAfterSecret,
     /// The server asked something SSHable does not answer, or a secret the host does not have.
-    Prompt(String),
+    Prompt {
+        sent_secret: bool,
+    },
     /// The host could not be reached; the text is `ssh`'s.
-    Unreachable(String),
+    SignInFailed,
     /// A master that SSHable did not start already answers on the socket.
     AlreadyOpen(PathBuf),
     /// The store is locked, so the secrets cannot be read.
@@ -255,7 +254,7 @@ pub enum ConnectError {
     SecurityKey(FidoError),
     /// The stored key does not open; the store is damaged.
     Key,
-    /// `ssh` stopped for another reason; the text is its last line.
+    /// A local SSH setup error.
     Ssh(String),
     Control(ControlError),
     Io(io::Error),
@@ -896,7 +895,10 @@ impl Shared {
             "ControlPersist=no".to_owned(),
             "UserKnownHostsFile=/dev/null".to_owned(),
             "GlobalKnownHostsFile=/dev/null".to_owned(),
-            format!("KnownHostsCommand={} {KNOWN}", escape(&self.helper)),
+            format!(
+                "KnownHostsCommand={} {KNOWN} %I %t %K",
+                escape(&self.helper)
+            ),
             "StrictHostKeyChecking=yes".to_owned(),
             "UpdateHostKeys=no".to_owned(),
             "CheckHostIP=no".to_owned(),
@@ -932,7 +934,7 @@ impl Shared {
             .env("SSH_ASKPASS_REQUIRE", "force")
             .env(BROKER, self.broker.path())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             // Away from the terminal SSHable may run in, so a Ctrl-C there is SSHable's alone.
             .process_group(0);
         let session = Session {
@@ -956,7 +958,6 @@ impl Shared {
         if let Err(error) = owned.process_started(pid) {
             tracing::warn!(kind = ?error.kind(), "native.connection.journal-update-failed");
         }
-        let stderr = drain(&mut child);
         let limit = if turn.is_some() {
             SIGN_IN_BY_HAND
         } else {
@@ -983,7 +984,6 @@ impl Shared {
             let _ = child.kill();
         }
         let _ = child.wait();
-        let output = stderr.join().unwrap_or_default();
         if let Err(error) = control.clear(&target, &path) {
             tracing::warn!(reason = error.code(), "native.control.clear-failed");
         }
@@ -1000,7 +1000,7 @@ impl Shared {
         let error = match outcome {
             Outcome::Timeout => ConnectError::Timeout,
             Outcome::Cancelled => ConnectError::Cancelled,
-            _ => failure(&notes, &output),
+            _ => failure(&notes),
         };
         if notes.sent_secret()
             && (error.retry() || matches!(error, ConnectError::HostKeyChanged { .. }))
@@ -1096,10 +1096,9 @@ impl ConnectError {
             Self::HostKeyChanged { .. } => "host-key-changed",
             Self::WrongPassword => "wrong-password",
             Self::WrongCode => "wrong-code",
-            Self::Denied => "denied",
             Self::EndedAfterSecret => "ended-after-secret",
-            Self::Prompt(_) => "prompt",
-            Self::Unreachable(_) => "unreachable",
+            Self::Prompt { .. } => "prompt",
+            Self::SignInFailed => "sign-in-failed",
             Self::AlreadyOpen(_) => "already-open",
             Self::Locked => "locked",
             Self::Cancelled => "cancelled",
@@ -1118,7 +1117,7 @@ impl ConnectError {
     fn retry(&self) -> bool {
         matches!(
             self,
-            Self::Unreachable(_)
+            Self::SignInFailed
                 | Self::EndedAfterSecret
                 | Self::Timeout
                 | Self::AlreadyOpen(_)
@@ -1148,17 +1147,17 @@ impl fmt::Display for ConnectError {
             Self::WrongCode => formatter.write_str(
                 "The server did not accept the TOTP code. Check the secret and this computer's clock.",
             ),
-            Self::Denied => formatter.write_str(
-                "The server refused the sign-in. Check the user, password, TOTP secret and key.",
-            ),
             Self::EndedAfterSecret => formatter.write_str(
-                "The sign-in ended after SSHable sent a password, code or PIN. Check the host and its credentials.",
+                "The connection ended after SSHable supplied a sign-in secret.",
             ),
-            Self::Prompt(prompt) => write!(
-                formatter,
-                "The server asked \"{prompt}\", which SSHable cannot answer for this host."
+            Self::Prompt { sent_secret } => formatter.write_str(if *sent_secret {
+                "SSHable supplied a sign-in secret and declined a further prompt."
+            } else {
+                "SSHable declined a prompt before supplying any sign-in secret."
+            }),
+            Self::SignInFailed => formatter.write_str(
+                "SSH stopped before SSHable supplied a sign-in secret.",
             ),
-            Self::Unreachable(detail) => write!(formatter, "The host cannot be reached: {detail}"),
             Self::AlreadyOpen(path) => write!(
                 formatter,
                 "Another connection already uses {}. Close it first.",
@@ -1282,26 +1281,6 @@ fn delay(failures: u32) -> Duration {
     }
 }
 
-/// Reads the master's error output on a thread, so a full pipe never blocks it. The thread
-/// returns the first [`STDERR_LIMIT`] bytes when the master exits.
-fn drain(child: &mut Child) -> std::thread::JoinHandle<String> {
-    let stderr = child.stderr.take();
-    std::thread::spawn(move || {
-        let mut kept = Vec::new();
-        if let Some(mut stderr) = stderr {
-            let mut buffer = [0u8; 1024];
-            while let Ok(read) = stderr.read(&mut buffer) {
-                if read == 0 {
-                    break;
-                }
-                let room = STDERR_LIMIT.saturating_sub(kept.len());
-                kept.extend_from_slice(&buffer[..read.min(room)]);
-            }
-        }
-        String::from_utf8_lossy(&kept).into_owned()
-    })
-}
-
 /// Asks the master to exit, kills it when it does not, and removes its socket.
 fn stop(mut master: Master) {
     let deadline = Instant::now() + EXIT;
@@ -1321,16 +1300,14 @@ fn stop(mut master: Master) {
     }
 }
 
-/// The reason a master exited during sign-in, from what the broker saw and what `ssh` printed.
-fn failure(notes: &Notes, stderr: &str) -> ConnectError {
-    if stderr.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
-        || stderr.contains("Host key verification failed")
+/// Explains a sign-in using broker events. SSH output can contain server-supplied text.
+fn failure(notes: &Notes) -> ConnectError {
+    if !notes.sent_secret()
+        && let Some(fingerprint) = &notes.untrusted_key
     {
-        let offered = stderr
-            .split_whitespace()
-            .find(|word| word.starts_with("SHA256:"))
-            .map(|word| word.trim_end_matches('.').to_owned());
-        return ConnectError::HostKeyChanged { offered };
+        return ConnectError::HostKeyChanged {
+            offered: Some(fingerprint.clone()),
+        };
     }
     if notes.passwords > 1 {
         return ConnectError::WrongPassword;
@@ -1338,33 +1315,15 @@ fn failure(notes: &Notes, stderr: &str) -> ConnectError {
     if notes.codes > 1 {
         return ConnectError::WrongCode;
     }
-    if let Some(prompt) = &notes.refused {
-        return ConnectError::Prompt(prompt.clone());
+    if notes.refused {
+        return ConnectError::Prompt {
+            sent_secret: notes.sent_secret(),
+        };
     }
-    let last = stderr
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("it exited without a message")
-        .to_owned();
-    if stderr.contains("Permission denied") {
-        ConnectError::Denied
-    } else if [
-        "Connection refused",
-        "Could not resolve hostname",
-        "timed out",
-        "No route to host",
-        "Network is unreachable",
-        "Connection closed",
-        "Connection reset",
-    ]
-    .iter()
-    .any(|marker| stderr.contains(marker))
-    {
-        ConnectError::Unreachable(last)
+    if notes.sent_secret() {
+        ConnectError::EndedAfterSecret
     } else {
-        ConnectError::Ssh(last)
+        ConnectError::SignInFailed
     }
 }
 
@@ -1380,39 +1339,39 @@ mod tests {
     use crate::fido::Hid;
 
     #[test]
-    fn explains_failures_in_plain_words() {
+    fn explains_failures_from_local_sign_in_events() {
         let none = Notes::default();
-        let changed = "@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nThe fingerprint for the ED25519 key sent by the remote host is\nSHA256:abc.\nHost key verification failed.\n";
+        assert!(matches!(failure(&none), ConnectError::SignInFailed));
+        let changed = Notes {
+            untrusted_key: Some("SHA256:abc".to_owned()),
+            ..Notes::default()
+        };
         assert!(matches!(
-            failure(&none, changed),
+            failure(&changed),
             ConnectError::HostKeyChanged { offered: Some(ref offered) } if offered == "SHA256:abc"
         ));
         let twice = Notes {
             passwords: 2,
-            refused: Some("Password:".to_owned()),
+            refused: true,
+            ..Notes::default()
+        };
+        assert!(matches!(failure(&twice), ConnectError::WrongPassword));
+        let refusal = Notes {
+            refused: true,
             ..Notes::default()
         };
         assert!(matches!(
-            failure(
-                &twice,
-                "alice@nas: Permission denied (keyboard-interactive)."
-            ),
-            ConnectError::WrongPassword
+            failure(&refusal),
+            ConnectError::Prompt { sent_secret: false }
         ));
-        let odd = Notes {
-            refused: Some("Favourite colour?".to_owned()),
-            ..Notes::default()
+        let after_password = Notes {
+            passwords: 1,
+            ..changed
         };
-        assert!(matches!(failure(&odd, ""), ConnectError::Prompt(_)));
         assert!(matches!(
-            failure(&none, "alice@nas: Permission denied (publickey)."),
-            ConnectError::Denied
+            failure(&after_password),
+            ConnectError::EndedAfterSecret
         ));
-        assert!(matches!(
-            failure(&none, "ssh: connect to host nas port 22: Connection refused\n"),
-            ConnectError::Unreachable(ref line) if line.ends_with("Connection refused")
-        ));
-        assert!(matches!(failure(&none, ""), ConnectError::Ssh(_)));
     }
 
     #[test]
@@ -1423,7 +1382,7 @@ mod tests {
 
     #[test]
     fn retries_only_what_may_pass_later() {
-        assert!(ConnectError::Unreachable("No route to host".to_owned()).retry());
+        assert!(ConnectError::SignInFailed.retry());
         assert!(ConnectError::Timeout.retry());
         assert!(!ConnectError::WrongPassword.retry());
         assert!(!ConnectError::HostKeyChanged { offered: None }.retry());
