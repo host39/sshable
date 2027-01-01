@@ -691,23 +691,37 @@ fn rotation_leaves_nothing_for_the_old_key() {
 }
 
 #[test]
-fn a_saved_change_counts_when_its_epoch_cannot_be_recorded() {
+fn ordinary_saves_work_but_rotation_waits_for_writable_key_history() {
     let scratch = Scratch::new("seen-fails");
     let mut store = scratch.create();
-    // A folder where the next version of `seen.json` goes: every write of it fails.
     let blocked = scratch.0.join("state/seen.json.new");
     fs::create_dir_all(&blocked).expect("folder");
-    let key = store.new_recovery_key(Some(PASSWORD)).expect("made");
-    let rotated = store.rotate(Some(PASSWORD)).expect("rotated");
-    let fresh = rotated.recovery_key.expect("a new one");
+    let key = store
+        .new_recovery_key(Some(PASSWORD))
+        .expect("ordinary save works");
+    let before = fs::read(scratch.store()).expect("store contents");
+    assert!(store.rotate(Some(PASSWORD)).is_err());
+    assert_eq!(fs::read(scratch.store()).expect("unchanged store"), before);
     drop(store);
 
     fs::remove_dir(&blocked).expect("removed");
     let mut store = scratch.open();
-    assert!(store.recover(&key, OTHER).is_err(), "rotated away");
     store
-        .recover(&fresh, OTHER)
-        .expect("the key that was shown");
+        .recover(&key, OTHER)
+        .expect("existing recovery key still works");
+    let rotated = store
+        .rotate(Some(OTHER))
+        .expect("rotation with writable history");
+    let fresh = rotated.recovery_key.expect("new recovery key");
+    drop(store);
+    let mut store = scratch.open();
+    assert!(
+        store.recover(&key, PASSWORD).is_err(),
+        "old key rotated away"
+    );
+    store
+        .recover(&fresh, PASSWORD)
+        .expect("the new recovery key");
 }
 
 #[test]
@@ -989,4 +1003,126 @@ fn new_host_keys_require_authorization_to_reuse_saved_credentials() {
     store
         .add_host(&fresh)
         .expect("new host with new credentials");
+}
+
+#[test]
+fn local_rotation_remembers_the_new_key_and_warns_on_the_previous_copy() {
+    let scratch = Scratch::new("rotated-history");
+    let mut store = scratch.create();
+    let previous = fs::read(scratch.store()).expect("original copy");
+    let old_key = store.file.vault.kid.clone();
+    store.rotate(Some(PASSWORD)).expect("rotated");
+    let new_key = store.file.vault.kid.clone();
+    assert_ne!(new_key, old_key);
+    assert_eq!(
+        scratch
+            .seen()
+            .latest(&store.file.store)
+            .expect("history")
+            .expect("observed")
+            .kid(),
+        Some(new_key.as_str())
+    );
+    store.lock();
+    store.unlock(PASSWORD).expect("local rotation recognized");
+    store.lock();
+
+    fs::write(scratch.store(), previous).expect("prior copy restored");
+    assert!(matches!(
+        store.unlock(PASSWORD),
+        Err(StoreError::StoreKeyChanged)
+    ));
+    assert_eq!(new_key, store.seen_key.expect("last authenticated key"));
+}
+
+#[test]
+fn rotation_on_another_machine_requires_explicit_acceptance() {
+    let first = Scratch::new("rotated-on-second");
+    let second = Scratch::new("rotated-other");
+    let mut local = first.create();
+    let recovery = local
+        .new_recovery_key(Some(PASSWORD))
+        .expect("recovery key");
+    local.export(&second.store()).expect("portable copy");
+    let mut remote = second.open();
+    remote.unlock(PASSWORD).expect("opened elsewhere");
+    remote.rotate(Some(PASSWORD)).expect("remote rotation");
+    let remote_key = remote.file.vault.kid.clone();
+    local.lock();
+    remote
+        .export(&first.store())
+        .expect("rotated file moved back");
+
+    assert!(matches!(
+        local.unlock(PASSWORD),
+        Err(StoreError::StoreKeyChanged)
+    ));
+    assert!(matches!(local.vault(), Err(StoreError::StoreKeyChanged)));
+    assert!(matches!(
+        local.recover(&recovery, OTHER),
+        Err(StoreError::StoreKeyChanged)
+    ));
+    local
+        .unlock_loaded(PASSWORD, true)
+        .expect("accepted intentionally");
+    local.lock();
+    local.unlock(PASSWORD).expect("approved key remembered");
+    assert_eq!(local.seen_key.as_deref(), Some(remote_key.as_str()));
+}
+
+#[test]
+fn a_different_remembered_key_is_checked_even_when_the_file_epoch_is_higher() {
+    let scratch = Scratch::new("key-before-epoch");
+    let mut store = scratch.create();
+    store.save(homelab()).expect("next epoch");
+    store.lock();
+    scratch
+        .seen()
+        .replace(&store.file.store, store.file.vault.epoch - 1, "another-key")
+        .expect("synthetic background key history");
+    assert!(matches!(
+        store.unlock(PASSWORD),
+        Err(StoreError::StoreKeyChanged)
+    ));
+}
+
+#[test]
+fn existing_epoch_only_history_is_upgraded_after_unlock() {
+    let scratch = Scratch::new("legacy-history");
+    let store = scratch.create();
+    let store_id = store.file.store.clone();
+    let epoch = store.file.vault.epoch;
+    let kid = store.file.vault.kid.clone();
+    drop(store);
+    let legacy = serde_json::json!({store_id.clone(): epoch});
+    fs::write(scratch.0.join("state/seen.json"), legacy.to_string()).expect("legacy file");
+    let mut reopened = scratch.open();
+    reopened.unlock(PASSWORD).expect("legacy memory accepted");
+    let version = scratch
+        .seen()
+        .latest(&store_id)
+        .expect("read")
+        .expect("known");
+    assert_eq!(version.epoch(), epoch);
+    assert_eq!(version.kid(), Some(kid.as_str()));
+}
+
+#[test]
+fn key_history_is_checked_again_after_the_credential_operation() {
+    let scratch = Scratch::new("history-after-credential");
+    let mut store = scratch.create();
+    store.lock();
+    let (id, header, epoch) = store.vault().expect("initial history check");
+    let slot = store.password().expect("password slot");
+    let keys = unlock(&header, &slot.id, &Secret::Passphrase(PASSWORD), epoch)
+        .expect("credential succeeds");
+    scratch
+        .seen()
+        .replace(&id, header.epoch + 1, "other-store-key")
+        .expect("history advanced");
+    assert!(matches!(
+        store.unlock_with(keys, false),
+        Err(StoreError::StoreKeyChanged)
+    ));
+    assert!(store.is_locked());
 }

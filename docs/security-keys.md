@@ -19,6 +19,8 @@ A FIDO2 security key can unlock the store beside the password (#15, [ADR-002](ad
 - Up to 10 keys. The last way in cannot be removed, and the password only goes while two keys stay.
 - A copy of the store made before a key was removed still opens with that key, and gives away the data key. After losing a key, remove it and use Rotate Store Key, so that nothing saved later opens with it.
 
+SSHable remembers the accepted store key after a rotation. It asks before opening a file with a different key, even when the file has a newer epoch. If you rotated on another computer, choose **Open Anyway** only after checking that you have the expected copy.
+
 ## Sign In to Hosts
 
 A host whose key is an `sk-ssh-ed25519` or `sk-ecdsa-sha2-nistp256` key signs in on the device.

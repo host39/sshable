@@ -26,7 +26,7 @@ What the server did, the file and SSHable do now:
 | Raises `epoch` on each change and refuses stale writers | SSHable writes the header that `Changes::finish` returns (epoch plus one); one writer at a time through a file lock |
 | Checks `proof` against `verifier` | Not needed: no one else to convince. `verifier` stays in the header because the seal covers it, and SSHable never computes a `proof` |
 | Remembers disabled vaults' epochs | Not needed: a new store is a new file with a new store id |
-| Client memory of the highest epoch (rollback check) | SSHable keeps it per store id in `$XDG_STATE_HOME/sshable/seen.json` (not secret: ids and numbers only) and unlocks with `seen` |
+| Client memory of the highest epoch (rollback check) | SSHable keeps it per store id in `$XDG_STATE_HOME/sshable/seen.json` (store and key IDs and epochs) and unlocks with `seen` |
 
 RSAuth returns the next header from both `Changes::finish` and `Keys::rotate` ([atb00ker/rsauth#118](https://github.com/atb00ker/rsauth/issues/118)), so SSHable stores it and never applies the epoch rule by hand.
 
@@ -93,6 +93,7 @@ One JSON document with unknown fields refused:
 ### Rollback and Copies
 
 - A machine that has seen epoch N of a store refuses a file of that store with a lower epoch (`VaultError::Rollback`) and shows that the file is older than the one last opened here, with a deliberate **Open Anyway** that updates history only after the credential succeeds. A first open on a new machine cannot detect a rollback (trust on first use, as RSAuth says).
+- This machine also remembers the last authenticated store key ID. A different key ID requires **Open Anyway** even if the file has a newer epoch. A rotation performed elsewhere gives the same warning. Accept it only if you trust that copy. A recovery or rotation on this machine updates the key ID and epoch together. Rotation saves the new history before it replaces the store file. If the history cannot be written, SSHable leaves the existing key in place.
 - If `seen.json` cannot be read and SSHable has no epoch in memory, the window asks for **Open Anyway**. After a successful unlock, invalid contents are preserved beside `seen.json` and history is rebuilt. If a history write fails, the store stays open, reports the failure, and retains the accepted epoch in memory until quit.
 - There is no sync. Two machines editing copies of one store make two diverging files with the same store id; SSHable does not merge them before 1.0.0 and warns on export that the copy is separate from then on (#20).
 
@@ -113,6 +114,7 @@ One JSON document with unknown fields refused:
 | Has a copy of the file (backup, lost USB stick, cloud folder) | Every host, credential and name; offline guessing pays Argon2id at 128 MiB per guess against a password of at least 12 characters; key slots need the key and its PIN | The metadata listed under File Layout; a weak password chosen by the person; old copies keep the password and keys they had until a rotation |
 | Can change the file but not read it | Edited slots fail the seal, an edited body fails authentication, a swapped older file fails the rollback check on machines that saw a newer one | Deleting or corrupting the file (the previous copy and the person's backups help); a rollback on a machine that never saw the newer epoch |
 | Has a hardware key but not its PIN | Nothing opens: user verification is required | A key without a PIN set: the person is told to set one when adding it |
+| Has an old store copy and its key, and can replace the store file | A computer that has seen the rotation warns about a different key ID even when the incoming epoch is higher | Old copies remain readable with their own keys. A first open on another computer has no stored key history |
 | Has the laptop while the store is unlocked | Locking on idle, screen lock and suspend wipes the secrets; a new security key, recovery key or password needs the current password, so an exported copy does not open for them | Before it locks: every enabled host is reachable through its socket and quick secrets can be picked. A store without a password has nothing to ask for, so a new way in can be made there |
 | Changes a host's trusted keys from the unlocked window | Test Connection and Save require the store password before credentials are reused with an added host key | A store with no password requires the host credentials to be entered again or replaced. The existing rules for enrolling a new way in are described in the row above |
 | Malware running as the person | Core dumps and same-user ptrace are blocked; the helper sockets check their peer (ADR-001) | It can use any control socket, read the clipboard, log keystrokes including the password, or replace the SSHable binary. SSHable cannot defend against code running as the person and does not claim to |
