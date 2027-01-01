@@ -46,7 +46,7 @@ pub fn watch_locks(
         let system = ConnectionBuilder::system()?
             .method_timeout(DBUS_METHOD_TIMEOUT)
             .build()?;
-        let manager = Proxy::new(&system, LOGIND, MANAGER_PATH, MANAGER)?;
+        let manager = Proxy::new(&system, logind_owner(&system)?, MANAGER_PATH, MANAGER)?;
         let events = logind_events(&system, &manager, MANAGER, "PrepareForSleep")?
             .filter_map(|message| message.body().deserialize::<bool>().ok());
         report(Availability::DesktopDependent);
@@ -210,9 +210,14 @@ fn logind_events(
         .build();
     bus.add_match_rule(ownership.clone())?;
     let owner = bus.get_name_owner(BusName::try_from(LOGIND)?)?;
+    if proxy.destination().as_str() != owner.as_str() {
+        return Err(zbus::Error::Failure(
+            "logind changed owners during discovery".to_owned(),
+        ));
+    }
     let signal = MatchRule::builder()
         .msg_type(Type::Signal)
-        .sender(owner)?
+        .sender(proxy.destination().to_owned())?
         .interface(interface)?
         .member(member)?
         .path(proxy.path().to_owned())?
@@ -227,22 +232,29 @@ fn logind_events(
 /// The logind session SSHable runs in, or the user's display session when SSHable runs outside
 /// one (started by a user service).
 fn session(system: &Connection) -> zbus::Result<Proxy<'static>> {
+    let owner = logind_owner(system)?;
+    let path = session_path(system, &owner)?;
     ProxyBuilder::<Proxy>::new(system)
-        .destination(LOGIND)?
-        .path(session_path(system)?)?
+        .destination(owner)?
+        .path(path)?
         .interface(SESSION)?
         .cache_properties(CacheProperties::No)
         .build()
 }
 
-fn session_path(system: &Connection) -> zbus::Result<OwnedObjectPath> {
-    let manager = Proxy::new(system, LOGIND, MANAGER_PATH, MANAGER)?;
+fn logind_owner(system: &Connection) -> zbus::Result<String> {
+    let bus = DBusProxy::new(system)?;
+    Ok(bus.get_name_owner(BusName::try_from(LOGIND)?)?.to_string())
+}
+
+fn session_path(system: &Connection, owner: &str) -> zbus::Result<OwnedObjectPath> {
+    let manager = Proxy::new(system, owner.to_owned(), MANAGER_PATH, MANAGER)?;
     match manager.call::<_, _, OwnedObjectPath>("GetSessionByPID", &(std::process::id())) {
         Ok(path) => Ok(path),
         Err(_) => {
             let user = manager
                 .call::<_, _, OwnedObjectPath>("GetUser", &(rustix::process::getuid().as_raw()))?;
-            let user = Proxy::new(system, LOGIND, user, USER)?;
+            let user = Proxy::new(system, owner.to_owned(), user, USER)?;
             Ok(user.get_property::<(String, OwnedObjectPath)>("Display")?.1)
         }
     }
@@ -356,10 +368,11 @@ impl Idle {
             .method_timeout(DBUS_METHOD_TIMEOUT)
             .build()
             .ok()?;
-        let path = session_path(&bus).ok()?;
+        let owner = logind_owner(&bus).ok()?;
+        let path = session_path(&bus, &owner).ok()?;
         // A cached hint can survive a service failure and make a dead reader look usable.
         let proxy = ProxyBuilder::<Proxy>::new(&bus)
-            .destination(LOGIND)
+            .destination(owner)
             .ok()?
             .path(path)
             .ok()?
@@ -384,6 +397,9 @@ impl Idle {
                 .ok()
                 .map(|millis| Duration::from_millis(millis.into())),
             Self::Logind(proxy) => {
+                if logind_owner(proxy.connection()).ok()?.as_str() != proxy.destination().as_str() {
+                    return None;
+                }
                 if !proxy.get_property::<bool>("IdleHint").ok()? {
                     return Some(Duration::ZERO);
                 }
@@ -402,6 +418,94 @@ mod tests {
     use super::*;
 
     use std::cell::RefCell;
+
+    #[test]
+    fn logind_readers_reject_a_proxy_from_a_previous_owner() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Child, Command, Stdio};
+
+        struct IdleFixture;
+
+        #[zbus::interface(name = "org.freedesktop.login1.Session")]
+        impl IdleFixture {
+            #[zbus(property)]
+            fn idle_hint(&self) -> bool {
+                false
+            }
+        }
+
+        struct BusProcess(Child);
+
+        impl Drop for BusProcess {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let mut daemon = BusProcess(
+            Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--print-address=1"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("private D-Bus daemon"),
+        );
+        let mut address = String::new();
+        BufReader::new(daemon.0.stdout.take().expect("address output"))
+            .read_line(&mut address)
+            .expect("private bus address");
+        let address = address.trim();
+        let observer = ConnectionBuilder::address(address)
+            .expect("address")
+            .build()
+            .expect("observer");
+        let idle_path = "/org/freedesktop/login1/session/test";
+        let old = ConnectionBuilder::address(address)
+            .expect("address")
+            .serve_at(idle_path, IdleFixture)
+            .expect("idle properties")
+            .name(LOGIND)
+            .expect("name")
+            .build()
+            .expect("old owner");
+        let proxy = Proxy::new(
+            &observer,
+            logind_owner(&observer).expect("owner"),
+            MANAGER_PATH,
+            MANAGER,
+        )
+        .expect("proxy");
+        let idle_proxy = ProxyBuilder::<Proxy>::new(&observer)
+            .destination(logind_owner(&observer).expect("owner"))
+            .expect("destination")
+            .path(idle_path)
+            .expect("path")
+            .interface(SESSION)
+            .expect("interface")
+            .cache_properties(CacheProperties::No)
+            .build()
+            .expect("proxy to idle properties");
+        let idle = Idle::Logind(idle_proxy.clone());
+        assert_eq!(idle.read(), Some(Duration::ZERO));
+
+        old.release_name(LOGIND).expect("release well-known name");
+        let _new = ConnectionBuilder::address(address)
+            .expect("address")
+            .name(LOGIND)
+            .expect("name")
+            .build()
+            .expect("new owner");
+        assert!(matches!(
+            logind_events(&observer, &proxy, MANAGER, "PrepareForSleep"),
+            Err(zbus::Error::Failure(_))
+        ));
+        assert!(
+            !idle_proxy
+                .get_property::<bool>("IdleHint")
+                .expect("old owner still answers")
+        );
+        assert_eq!(idle.read(), None);
+    }
 
     #[test]
     fn idle_status_follows_the_selected_source() {
