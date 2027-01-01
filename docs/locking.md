@@ -4,7 +4,7 @@ The store locks on its own before the machine sleeps, when the screen locks and 
 
 ## Lock Triggers
 
-`watch_locks` watches every source and calls the app's lock function with the trigger. On Linux a source the desktop does not offer is logged once (`native.lock.trigger-unavailable`) and the others keep working.
+`watch_locks` watches every source and calls the app's lock function with the trigger. On Linux, sleep and screen-lock sources that are unavailable at startup are logged (`native.lock.trigger-unavailable`). Idle detection keeps looking if no source answers and prefers a desktop source over the logind hint when one becomes available.
 
 | Trigger | Linux |
 | --- | --- |

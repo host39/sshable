@@ -7,15 +7,20 @@
 //! | Screen lock | the logind session's `LockedHint` turning true, and its `Lock` signal |
 //! | Idle | GNOME's Mutter idle monitor, else `org.freedesktop.ScreenSaver.GetSessionIdleTime`, else the logind session's `IdleHint` |
 //!
-//! A source the desktop lacks is logged once and skipped; the others keep working.
+//! Idle source discovery continues while the desktop has no working source.
 
 use std::time::Duration;
 
 use rustix::time::{ClockId, clock_gettime};
+use zbus::blocking::connection::Builder as ConnectionBuilder;
+use zbus::blocking::proxy::Builder as ProxyBuilder;
 use zbus::blocking::{Connection, Proxy};
+use zbus::proxy::CacheProperties;
 use zbus::zvariant::{OwnedFd, OwnedObjectPath};
 
 use crate::triggers::{IDLE_POLL, Trigger, idle};
+
+const IDLE_METHOD_TIMEOUT: Duration = Duration::from_secs(2);
 
 const LOGIND: &str = "org.freedesktop.login1";
 const MANAGER_PATH: &str = "/org/freedesktop/login1";
@@ -68,10 +73,15 @@ pub fn watch_locks(
         Ok(())
     });
     spawn("idle", move || {
-        let reader = Idle::find()?;
+        let mut source = None;
         let readings = std::iter::from_fn(|| {
             std::thread::sleep(IDLE_POLL);
-            Some(reader.read())
+            Some(poll_idle(
+                &mut source,
+                Idle::find_desktop,
+                Idle::find_logind,
+                Idle::read,
+            ))
         })
         .flatten()
         .map(|reading| (reading, timeout()));
@@ -97,18 +107,20 @@ fn spawn(name: &'static str, source: impl FnOnce() -> zbus::Result<()> + Send + 
 /// The logind session SSHable runs in, or the user's display session when SSHable runs outside
 /// one (started by a user service).
 fn session(system: &Connection) -> zbus::Result<Proxy<'static>> {
+    Proxy::new(system, LOGIND, session_path(system)?, SESSION)
+}
+
+fn session_path(system: &Connection) -> zbus::Result<OwnedObjectPath> {
     let manager = Proxy::new(system, LOGIND, MANAGER_PATH, MANAGER)?;
-    let path = match manager.call::<_, _, OwnedObjectPath>("GetSessionByPID", &(std::process::id()))
-    {
-        Ok(path) => path,
+    match manager.call::<_, _, OwnedObjectPath>("GetSessionByPID", &(std::process::id())) {
+        Ok(path) => Ok(path),
         Err(_) => {
             let user = manager
                 .call::<_, _, OwnedObjectPath>("GetUser", &(rustix::process::getuid().as_raw()))?;
             let user = Proxy::new(system, LOGIND, user, USER)?;
-            user.get_property::<(String, OwnedObjectPath)>("Display")?.1
+            Ok(user.get_property::<(String, OwnedObjectPath)>("Display")?.1)
         }
-    };
-    Proxy::new(system, LOGIND, path, SESSION)
+    }
 }
 
 /// Locks on each `PrepareForSleep(true)` and only then releases the delay inhibitor, so the
@@ -148,35 +160,92 @@ enum Idle {
     Logind(Proxy<'static>),
 }
 
+/// The logind hint is a fallback. Prefer a desktop source as soon as it answers,
+/// and discard a reader that no longer responds so a restarted service can be found.
+enum IdleSource<R> {
+    Desktop(R),
+    Fallback(R),
+}
+
+fn poll_idle<R>(
+    source: &mut Option<IdleSource<R>>,
+    desktop: impl FnOnce() -> Option<(R, Duration)>,
+    fallback: impl FnOnce() -> Option<(R, Duration)>,
+    read: impl Fn(&R) -> Option<Duration>,
+) -> Option<Duration> {
+    if let Some(IdleSource::Desktop(reader)) = source
+        && let Some(reading) = read(reader)
+    {
+        return Some(reading);
+    }
+    if let Some((reader, reading)) = desktop() {
+        *source = Some(IdleSource::Desktop(reader));
+        return Some(reading);
+    }
+    if let Some(IdleSource::Fallback(reader)) = source
+        && let Some(reading) = read(reader)
+    {
+        return Some(reading);
+    }
+    *source = None;
+    let (reader, reading) = fallback()?;
+    *source = Some(IdleSource::Fallback(reader));
+    Some(reading)
+}
+
 impl Idle {
-    /// The first source that answers.
-    fn find() -> zbus::Result<Self> {
-        let bus = Connection::session()?;
-        let mutter = Proxy::new(
-            &bus,
-            "org.gnome.Mutter.IdleMonitor",
-            "/org/gnome/Mutter/IdleMonitor/Core",
-            "org.gnome.Mutter.IdleMonitor",
-        )?;
-        let mutter = Self::Mutter(mutter);
-        if mutter.read().is_some() {
-            return Ok(mutter);
+    fn find_desktop() -> Option<(Self, Duration)> {
+        let bus = ConnectionBuilder::session()
+            .ok()?
+            .method_timeout(IDLE_METHOD_TIMEOUT)
+            .build()
+            .ok()?;
+        let mutter = Idle::Mutter(
+            Proxy::new(
+                &bus,
+                "org.gnome.Mutter.IdleMonitor",
+                "/org/gnome/Mutter/IdleMonitor/Core",
+                "org.gnome.Mutter.IdleMonitor",
+            )
+            .ok()?,
+        );
+        if let Some(reading) = mutter.read() {
+            return Some((mutter, reading));
         }
-        let saver = Proxy::new(
-            &bus,
-            "org.freedesktop.ScreenSaver",
-            "/org/freedesktop/ScreenSaver",
-            "org.freedesktop.ScreenSaver",
-        )?;
-        let saver = Self::ScreenSaver(saver);
-        if saver.read().is_some() {
-            return Ok(saver);
-        }
-        let logind = Self::Logind(session(&Connection::system()?)?);
-        if logind.read().is_some() {
-            return Ok(logind);
-        }
-        Err(zbus::Error::Failure("no idle time source".to_owned()))
+        let saver = Idle::ScreenSaver(
+            Proxy::new(
+                &bus,
+                "org.freedesktop.ScreenSaver",
+                "/org/freedesktop/ScreenSaver",
+                "org.freedesktop.ScreenSaver",
+            )
+            .ok()?,
+        );
+        let reading = saver.read()?;
+        Some((saver, reading))
+    }
+
+    fn find_logind() -> Option<(Self, Duration)> {
+        let bus = ConnectionBuilder::system()
+            .ok()?
+            .method_timeout(IDLE_METHOD_TIMEOUT)
+            .build()
+            .ok()?;
+        let path = session_path(&bus).ok()?;
+        // A cached hint can survive a service failure and make a dead reader look usable.
+        let proxy = ProxyBuilder::<Proxy>::new(&bus)
+            .destination(LOGIND)
+            .ok()?
+            .path(path)
+            .ok()?
+            .interface(SESSION)
+            .ok()?
+            .cache_properties(CacheProperties::No)
+            .build()
+            .ok()?;
+        let reader = Self::Logind(proxy);
+        let reading = reader.read()?;
+        Some((reader, reading))
     }
 
     fn read(&self) -> Option<Duration> {
@@ -208,6 +277,45 @@ mod tests {
     use super::*;
 
     use std::cell::RefCell;
+
+    #[test]
+    fn idle_can_lock_when_a_source_appears_after_startup() {
+        let limit = Duration::from_secs(60);
+        let mut source = None;
+        let readings = [None, Some(((), limit))].into_iter().filter_map(|desktop| {
+            poll_idle(&mut source, || desktop, || None, |_| None)
+                .map(|reading| (reading, Some(limit)))
+        });
+        let locks = RefCell::new(Vec::new());
+        idle(readings, &|trigger| locks.borrow_mut().push(trigger));
+        assert_eq!(*locks.borrow(), [Trigger::Idle]);
+    }
+
+    #[test]
+    fn idle_recovers_after_the_desktop_stops_answering() {
+        let mut source = None;
+        let fallback = Duration::from_secs(3);
+        let desktop = Duration::from_secs(17);
+        assert_eq!(
+            poll_idle(&mut source, || None, || Some((0, fallback)), |_| None),
+            Some(fallback)
+        );
+        assert_eq!(
+            poll_idle(
+                &mut source,
+                || Some((1, desktop)),
+                || None,
+                |_| Some(fallback)
+            ),
+            Some(desktop)
+        );
+        assert_eq!(poll_idle(&mut source, || None, || None, |_| None), None);
+        assert!(source.is_none());
+        assert_eq!(
+            poll_idle(&mut source, || Some((2, desktop)), || None, |_| None),
+            Some(desktop)
+        );
+    }
 
     #[test]
     fn sleep_locks_before_releasing_the_inhibitor_and_takes_a_new_one_after_waking() {
