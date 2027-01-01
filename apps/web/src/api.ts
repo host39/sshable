@@ -150,12 +150,16 @@ export type RotationView = {
   recoveryKey: string | null;
 };
 
+export type CredentialChange = "addPassword" | "enrollKey" | "makeRecoveryKey";
+
 export const api = {
   status: () => invoke<Status>("status"),
   createStore: (password: string) => invoke<void>("create_store", { password }),
   unlock: (password: string, anyway = false) => invoke<void>("unlock", { password, anyway }),
   unlockWithKey: (pin: string | null, anyway = false) =>
     invoke<void>("unlock_with_key", { pin, anyway }),
+  authorizeStoreChange: (change: CredentialChange, pin: string | null) =>
+    invoke<void>("authorize_store_change", { change, pin }),
   addSecurityKey: (name: string, password: string | null, pin: string | null) =>
     invoke<void>("add_security_key", { name, password, pin }),
   removeSecurityKey: (id: string) => invoke<void>("remove_security_key", { id }),

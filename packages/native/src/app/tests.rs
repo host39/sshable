@@ -524,6 +524,28 @@ fn never_removes_the_last_way_in() {
         .collect();
     app.remove_security_key(&ids[0]).expect("one remains");
     assert!(app.remove_security_key(&ids[1]).is_err(), "the last way in");
+    assert!(
+        app.new_recovery_key(None)
+            .expect_err("existing key must approve")
+            .message
+            .contains("Confirm this change")
+    );
+    assert!(
+        app.add_security_key("New Key", None, Some(PIN))
+            .expect_err("existing key must approve")
+            .message
+            .contains("Confirm this change")
+    );
+    assert!(
+        app.set_password("another long password").is_err(),
+        "existing key must approve"
+    );
+    app.authorize_store_change(CredentialChange::AddPassword, Some(PIN))
+        .expect("existing key authorized a new password");
+    assert!(
+        app.new_recovery_key(None).is_err(),
+        "approval cannot be used for another action"
+    );
     app.set_password("another long password").expect("set");
     app.remove_security_key(&ids[1])
         .expect("the password remains");
@@ -531,6 +553,41 @@ fn never_removes_the_last_way_in() {
     assert!(app.unlock_with_key(Some(PIN), false).is_err());
     app.unlock("another long password", false)
         .expect("unlocked");
+}
+
+#[test]
+fn passwordless_enrollment_proof_survives_a_new_key_pin_prompt_and_can_only_be_used_once() {
+    let scratch = Scratch::new("authorize-enrollment");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    for name in ["First", "Second"] {
+        scratch.2.unplug_all();
+        let key = SoftwareKey::new(Some(PIN));
+        scratch.2.plug(&key);
+        app.add_security_key(name, Some(PASSWORD), Some(PIN))
+            .expect("enrolled");
+    }
+    app.remove_password(PASSWORD).expect("hardware-only store");
+    app.authorize_store_change(CredentialChange::EnrollKey, Some(PIN))
+        .expect("existing key confirmed");
+
+    scratch.2.unplug_all();
+    let replacement = SoftwareKey::new(Some(PIN));
+    scratch.2.plug(&replacement);
+    assert_eq!(
+        app.add_security_key("Third", None, None)
+            .expect_err("new key asks for a PIN")
+            .kind,
+        "pin"
+    );
+    app.add_security_key("Third", None, Some(PIN))
+        .expect("enrolled after PIN");
+    assert!(
+        app.add_security_key("Fourth", None, Some(PIN))
+            .expect_err("confirmation was consumed")
+            .message
+            .contains("Confirm this change")
+    );
 }
 
 #[test]

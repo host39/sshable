@@ -2,6 +2,7 @@
 //! answers the commands the web app invokes (`commands.rs`) and the tray (`apps/dca`). Views
 //! sent to the web view carry no secret: hosts and keys go out as summaries.
 
+mod authorization;
 mod commands;
 mod views;
 
@@ -23,6 +24,7 @@ use rsauth::vault::prf::{Target, request_options, split};
 use ssh_key::LineEnding;
 use zeroize::Zeroizing;
 
+use crate::app::authorization::{CredentialChange, CredentialGrant};
 use crate::clipboard::{Board, Clipboard};
 use crate::connect::{ConnectError, Connections, Login, State};
 use crate::control::ControlPath;
@@ -74,6 +76,7 @@ pub struct App {
     found: Mutex<Vec<Resident>>,
     /// Set to stop the security key request that runs; each request brings its own.
     request: Mutex<Arc<AtomicBool>>,
+    credential_grant: Mutex<Option<CredentialGrant>>,
     bind: OnceLock<Bind>,
     shortcut_note: Mutex<Option<String>>,
 }
@@ -123,6 +126,7 @@ impl App {
             security_keys,
             found: Mutex::default(),
             request: Mutex::new(Arc::default()),
+            credential_grant: Mutex::default(),
             bind: OnceLock::new(),
             shortcut_note: Mutex::new(None),
         };
@@ -297,6 +301,7 @@ impl App {
             let opened = store.as_ref().ok_or(StoreError::Locked)?;
             let label = opened.security_key_label(name)?;
             opened.confirm(password)?;
+            self.require_store_change(opened, CredentialChange::EnrollKey, false)?;
             let cancel = self.request();
             let attempt = self.connections.track_key_request(&cancel)?;
             (attempt, opened.data_key()?, opened.vault()?, label, cancel)
@@ -312,6 +317,7 @@ impl App {
         if cancel.load(Ordering::Acquire) || now != id || vault.kid != header.kid {
             return Err(FidoError::Cancelled.into());
         }
+        self.require_store_change(&store, CredentialChange::EnrollKey, true)?;
         Ok(store.add_security_key(slot, name)?)
     }
 
@@ -407,6 +413,7 @@ impl App {
         {
             let mut store = self.store();
             self.cancel_request();
+            guard(&self.credential_grant).take();
             self.connections.pause();
             if let Some(opened) = store.as_mut() {
                 opened.lock();
@@ -438,6 +445,7 @@ impl App {
             Some(Store::open(path, Seen::new(&self.seen), self.cost)?)
         };
         self.cancel_request();
+        guard(&self.credential_grant).take();
         let enabled = std::mem::take(&mut self.settings_mut().enabled);
         for id in &enabled {
             self.connections.disable(id);
@@ -477,13 +485,17 @@ impl App {
 
     /// Gives a store without a password one again.
     pub fn set_password(&self, new: &str) -> Result<(), Failure> {
-        Ok(self.unlocked()?.set_password(new)?)
+        let mut store = self.unlocked()?;
+        self.require_store_change(&store, CredentialChange::AddPassword, true)?;
+        Ok(store.set_password(new)?)
     }
 
     /// Makes a recovery key and returns it, the one time it is shown. Checks the password of a
     /// store that has one.
     pub fn new_recovery_key(&self, password: Option<&str>) -> Result<Zeroizing<String>, Failure> {
-        Ok(self.unlocked()?.new_recovery_key(password)?)
+        let mut store = self.unlocked()?;
+        self.require_store_change(&store, CredentialChange::MakeRecoveryKey, true)?;
+        Ok(store.new_recovery_key(password)?)
     }
 
     pub fn remove_recovery_key(&self) -> Result<(), Failure> {

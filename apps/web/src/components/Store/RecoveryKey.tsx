@@ -1,5 +1,6 @@
 import { api, failureText } from "@web/api";
 import Button from "@web/components/Button/Button";
+import { CredentialConfirmation } from "@web/components/Store/CredentialConfirmation";
 import { useStatus } from "@web/status/StatusProvider";
 import { type FC, type FormEvent, useState } from "react";
 
@@ -21,12 +22,14 @@ export const ShownKey: FC<{ value: string; onDone: () => void }> = ({ value, onD
 /** Makes, replaces and removes the optional recovery key. The key is shown once, here. */
 export const RecoveryKey: FC = () => {
   const { status, refresh } = useStatus();
+  const [verified, setVerified] = useState(false);
   const [key, setKey] = useState<string | null>(null);
   const [password, setPassword] = useState("");
   const [confirming, setConfirming] = useState<"replace" | "remove" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const exists = status?.recoveryKey ?? false;
+  const needsVerification = status?.password === false && !verified;
 
   const act = async (action: () => Promise<string | null>) => {
     setBusy(true);
@@ -38,6 +41,7 @@ export const RecoveryKey: FC = () => {
     } catch (failure) {
       setError(failureText(failure));
     } finally {
+      setVerified(false);
       setBusy(false);
     }
   };
@@ -75,6 +79,9 @@ export const RecoveryKey: FC = () => {
           {error}
         </p>
       )}
+      {!key && needsVerification && (
+        <CredentialConfirmation change="makeRecoveryKey" onConfirmed={() => setVerified(true)} />
+      )}
       {!key && (
         <form onSubmit={make} className="flex flex-col gap-3">
           {status?.password && (
@@ -93,7 +100,7 @@ export const RecoveryKey: FC = () => {
           )}
           {exists ? (
             <div className="flex gap-2">
-              <Button type="submit" variant="white" disabled={busy}>
+              <Button type="submit" variant="white" disabled={busy || needsVerification}>
                 {confirming === "replace" ? "Replace the Old One" : "Replace"}
               </Button>
               <Button
@@ -105,7 +112,7 @@ export const RecoveryKey: FC = () => {
               </Button>
             </div>
           ) : (
-            <Button type="submit" className="self-start" disabled={busy}>
+            <Button type="submit" className="self-start" disabled={busy || needsVerification}>
               Make Recovery Key
             </Button>
           )}
