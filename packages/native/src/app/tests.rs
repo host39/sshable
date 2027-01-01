@@ -200,6 +200,49 @@ fn edits_keep_untouched_secrets_and_removes_hosts() {
 }
 
 #[test]
+fn changing_trust_in_a_passwordless_store_requires_new_login_input() {
+    const HOST_KEY: &str = include_str!("../../tests/fixtures/security-keys.pub");
+    let scratch = Scratch::new("passwordless-trust");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    let first = SoftwareKey::new(Some(PIN));
+    let second = SoftwareKey::new(Some(PIN));
+    for (device, name) in [(&first, "Desk"), (&second, "Spare")] {
+        scratch.2.unplug_all();
+        scratch.2.plug(device);
+        app.add_security_key(name, Some(PASSWORD), Some(PIN))
+            .expect("enrolled");
+    }
+    app.remove_password(PASSWORD).expect("passwordless store");
+    let id = app.add_host(form("router")).expect("added");
+    let draft = || HostForm {
+        host_keys: vec![HOST_KEY.lines().next().expect("fixture key").to_owned()],
+        password: SecretChange::Keep,
+        ..form("router")
+    };
+
+    for error in [
+        app.test(Some(&id), draft())
+            .expect_err("test refuses retained credentials"),
+        app.edit_host(&id, draft())
+            .expect_err("save refuses retained credentials"),
+    ] {
+        assert!(
+            error.message.contains("re-enter the host password"),
+            "{error}"
+        );
+    }
+    app.edit_host(
+        &id,
+        HostForm {
+            password: SecretChange::Set("re-entered host password".to_owned()),
+            ..draft()
+        },
+    )
+    .expect("fresh input permits the pin change");
+}
+
+#[test]
 fn generated_keys_come_back_with_their_public_key() {
     let scratch = Scratch::new("keys");
     let app = scratch.app();

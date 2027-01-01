@@ -180,12 +180,14 @@ export const api = {
   removePassword: (current: string) => invoke<void>("remove_password", { current }),
   setPassword: (next: string) => invoke<void>("set_password", { new: next }),
   addHost: (form: HostForm) => invoke<string>("add_host", { form }),
-  editHost: (id: string, form: HostForm) => invoke<void>("edit_host", { id, form }),
+  editHost: (id: string, form: HostForm, storePassword: string | null = null) =>
+    invoke<void>("edit_host", { id, form, storePassword }),
   removeHost: (id: string) => invoke<void>("remove_host", { id }),
   enableHost: (id: string) => invoke<void>("enable_host", { id }),
   disableHost: (id: string) => invoke<void>("disable_host", { id }),
   retry: (id: string) => invoke<void>("retry", { id }),
-  testHost: (id: string | null, form: HostForm) => invoke<void>("test_host", { id, form }),
+  testHost: (id: string | null, form: HostForm, storePassword: string | null = null) =>
+    invoke<void>("test_host", { id, form, storePassword }),
   scanHost: (address: string, port: number) => invoke<HostKey[]>("scan_host", { address, port }),
   addKey: (form: KeyForm) => invoke<KeyView>("add_key", { form }),
   importKey: (name: string, passphrase: string | null) =>
