@@ -571,7 +571,10 @@ impl std::fmt::Display for Failure {
 impl From<StoreError> for Failure {
     fn from(error: StoreError) -> Self {
         Self {
-            kind: if matches!(error, StoreError::Rollback | StoreError::SeenUnavailable) {
+            kind: if matches!(
+                error,
+                StoreError::Rollback | StoreError::StoreKeyChanged | StoreError::SeenUnavailable
+            ) {
                 "rollback"
             } else {
                 "error"

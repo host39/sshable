@@ -68,6 +68,7 @@ pub struct Store {
     path: PathBuf,
     seen: Seen,
     seen_epoch: Option<i64>,
+    seen_key: Option<String>,
     reset_seen: bool,
     seen_warning: Option<SeenWarning>,
     cost: Cost,
@@ -149,6 +150,7 @@ impl Store {
             path: path.to_owned(),
             seen,
             seen_epoch: None,
+            seen_key: None,
             reset_seen: false,
             seen_warning: None,
             cost,
@@ -171,6 +173,7 @@ impl Store {
             path: path.to_owned(),
             seen,
             seen_epoch: None,
+            seen_key: None,
             reset_seen: false,
             seen_warning: None,
             cost,
@@ -220,6 +223,7 @@ impl Store {
     fn use_file(&mut self, file: StoreFile) {
         if file.store != self.file.store {
             self.seen_epoch = None;
+            self.seen_key = None;
             self.reset_seen = false;
             self.seen_warning = None;
         }
@@ -263,7 +267,9 @@ impl Store {
     /// Opens the body with `keys`, which a hardware key unwrapped from this store's
     /// [`Store::vault`] (#15).
     pub(crate) fn unlock_with(&mut self, keys: Keys, anyway: bool) -> Result<(), StoreError> {
-        self.open = Some(self.authenticated(keys)?);
+        let opened = self.authenticated(keys)?;
+        self.confirm_current_history(anyway)?;
+        self.open = Some(opened);
         self.reset_seen |= anyway;
         self.remember();
         tracing::info!(epoch = self.file.vault.epoch, "native.store.unlocked");
@@ -297,14 +303,34 @@ impl Store {
         if anyway {
             return Ok(None);
         }
-        if self.reset_seen {
-            return Ok(self.seen_epoch);
+        let disk = if self.reset_seen {
+            None
+        } else {
+            match self.seen.latest(&self.file.store) {
+                Ok(version) => version,
+                Err(_) if self.seen_epoch.is_some() => None,
+                Err(_) => return Err(StoreError::SeenUnavailable),
+            }
+        };
+        if disk
+            .as_ref()
+            .and_then(|version| version.kid())
+            .or(self.seen_key.as_deref())
+            .is_some_and(|kid| kid != self.file.vault.kid)
+        {
+            return Err(StoreError::StoreKeyChanged);
         }
-        match self.seen.get(&self.file.store) {
-            Ok(disk) => Ok(disk.max(self.seen_epoch)),
-            Err(_) if self.seen_epoch.is_some() => Ok(self.seen_epoch),
-            Err(_) => Err(StoreError::SeenUnavailable),
+        Ok(disk.map(|version| version.epoch()).max(self.seen_epoch))
+    }
+
+    fn confirm_current_history(&self, anyway: bool) -> Result<(), StoreError> {
+        if self
+            .checked_epoch(anyway)?
+            .is_some_and(|seen| seen > self.file.vault.epoch)
+        {
+            return Err(StoreError::Rollback);
         }
+        Ok(())
     }
 
     pub(crate) fn seen_warning(&self) -> Option<String> {
@@ -535,11 +561,14 @@ impl Store {
         let params = self.cost.params(&mut OsRandom);
         let slot = password_slot(&keys, &self.cost, &id, new, params)?;
         let recovered = self.authenticated(keys)?;
+        self.confirm_current_history(anyway)?;
         let previous_open = self.open.replace(recovered);
         let previous_epoch = self.seen_epoch;
+        let previous_key = self.seen_key.clone();
         let previous_reset = self.reset_seen;
         if anyway {
             self.seen_epoch = Some(self.file.vault.epoch);
+            self.seen_key = Some(self.file.vault.kid.clone());
             self.reset_seen = true;
         }
         if let Err(error) = self.commit(
@@ -552,6 +581,7 @@ impl Store {
         ) {
             self.open = previous_open;
             self.seen_epoch = previous_epoch;
+            self.seen_key = previous_key;
             self.reset_seen = previous_reset;
             return Err(error);
         }
@@ -811,11 +841,15 @@ impl Store {
     /// report it as failed (a new recovery key would be lost); the next unlock records it.
     fn remember(&mut self) {
         let epoch = self.file.vault.epoch;
+        let kid = &self.file.vault.kid;
         self.seen_epoch = Some(epoch);
+        self.seen_key = Some(kid.clone());
         let result = if self.reset_seen {
-            self.seen.replace(&self.file.store, epoch)
+            self.seen.replace(&self.file.store, epoch, kid)
         } else {
-            self.seen.record(&self.file.store, epoch).map(|()| None)
+            self.seen
+                .record(&self.file.store, epoch, kid)
+                .map(|()| None)
         };
         match result {
             Ok(preserved) => {
