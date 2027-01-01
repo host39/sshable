@@ -85,3 +85,7 @@ cargo test -p sshable-dca --test connect -- --ignored
 The script adds users and a PAM service, so run it only on a disposable machine or CI runner. CI runs both steps.
 
 On macOS `scripts/tests/sshd-macos.sh` takes its place, with macOS's own `ssh` and `sshd`. TOTP and the cut-off network are tested only on Linux: Apple's `sshd` loads no third-party code module for TOTP, and the network test needs `iptables`.
+
+## When SSHable Exits
+
+A normal quit, SIGTERM, SIGINT, or SIGHUP closes the connections that SSHable opened. On Linux, SSHable keeps a private record of each master and checks those records on restart. Before closing an old master, it checks that the process belongs to the recorded instance, even if the process has yet to open a control socket. A terminal's own connection stays open.

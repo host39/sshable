@@ -14,6 +14,8 @@ mod ask;
 mod attempts;
 mod broker;
 mod helper;
+#[cfg(target_os = "linux")]
+mod owned;
 mod peer;
 mod watch;
 
@@ -39,6 +41,8 @@ use crate::connect::ask::{Asks, Device};
 use crate::connect::attempts::{Attempt, Attempts};
 use crate::connect::broker::{Broker, Notes, Session};
 use crate::connect::helper::{BROKER, KNOWN};
+#[cfg(target_os = "linux")]
+use crate::connect::owned::{OwnedMaster, Ownership};
 use crate::connect::watch::Watch;
 use crate::control::{ControlError, ControlPath, Target, secure};
 use crate::fido::{FidoError, SecurityKeys};
@@ -105,6 +109,8 @@ struct Shared {
     /// The SSHable binary, run by `ssh` in helper mode.
     helper: PathBuf,
     broker: Broker,
+    #[cfg(target_os = "linux")]
+    ownership: Ownership,
     logins: Box<Logins>,
     security_keys: Arc<SecurityKeys>,
     asks: Arc<Asks>,
@@ -180,6 +186,8 @@ enum Job {
 
 struct Master {
     child: Child,
+    #[cfg(target_os = "linux")]
+    _owned: OwnedMaster,
     control: ControlPath,
     target: Target,
     path: PathBuf,
@@ -327,10 +335,14 @@ impl Connections {
             }
         }
         secure(runtime)?;
+        #[cfg(target_os = "linux")]
+        let ownership = Ownership::open(runtime)?;
         let shared = Arc::new(Shared {
             runtime: runtime.to_owned(),
             helper,
             broker: Broker::start(runtime)?,
+            #[cfg(target_os = "linux")]
+            ownership,
             logins: Box::new(logins),
             security_keys,
             asks: Arc::default(),
@@ -563,6 +575,7 @@ impl Connections {
             let _ = worker.join();
         }
         self.wait_for_sign_ins();
+        self.shared.broker.close();
     }
 }
 
@@ -593,6 +606,12 @@ impl Shared {
             };
             if self.closed.load(Ordering::Acquire) {
                 return;
+            }
+            #[cfg(target_os = "linux")]
+            {
+                drop(hosts);
+                self.ownership.reap_pending();
+                hosts = self.hosts();
             }
             let checked = self.checked.swap(false, Ordering::AcqRel);
             let moved = watch.moved();
@@ -868,9 +887,16 @@ impl Shared {
         if cancel.load(Ordering::Acquire) {
             return Err(ConnectError::Cancelled);
         }
+        #[cfg(target_os = "linux")]
+        let mut owned = self.ownership.prepare(&path, &mut command)?;
         let mut child = self.broker.spawn(&mut command, session)?;
         let pid = child.id();
+        // The agent must recognize the child before the journal write can wait on disk.
         owner.store(pid, std::sync::atomic::Ordering::Release);
+        #[cfg(target_os = "linux")]
+        if let Err(error) = owned.process_started(pid) {
+            tracing::warn!(kind = ?error.kind(), "native.connection.journal-update-failed");
+        }
         let stderr = drain(&mut child);
         let limit = if turn.is_some() {
             SIGN_IN_BY_HAND
@@ -887,6 +913,8 @@ impl Shared {
         if outcome == Outcome::Up {
             return Ok(Master {
                 child,
+                #[cfg(target_os = "linux")]
+                _owned: owned,
                 control: control.clone(),
                 target,
                 path,

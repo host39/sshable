@@ -4,6 +4,8 @@
 mod shortcuts;
 mod tray;
 
+use async_signal::{Signal, Signals};
+use futures_lite::StreamExt;
 use tauri::{Context, Manager, RunEvent, Window, WindowEvent, Wry};
 
 use crate::app::{App, PICKER, dismiss, handler};
@@ -78,6 +80,7 @@ pub fn run(context: Context<Wry>) {
             app.state::<App>().keys(shortcuts::bind(app.handle()));
             let handle = app.handle().clone();
             let reading = handle.clone();
+            watch_quit(handle.clone())?;
             let lock_monitor = std::sync::Arc::new(LockMonitor::default());
             #[cfg(target_os = "linux")]
             app.manage(std::sync::Arc::clone(&lock_monitor));
@@ -145,6 +148,17 @@ pub fn run(context: Context<Wry>) {
         RunEvent::Reopen { .. } => show(app),
         _ => {}
     });
+}
+
+/// Route termination through the normal Exit event so the connection engine can clean up.
+fn watch_quit(handle: tauri::AppHandle) -> std::io::Result<()> {
+    let mut signals = Signals::new([Signal::Term, Signal::Int, Signal::Hup])?;
+    tauri::async_runtime::spawn(async move {
+        if let Some(Ok(_)) = signals.next().await {
+            handle.exit(0);
+        }
+    });
+    Ok(())
 }
 
 fn hide(window: &Window) {
