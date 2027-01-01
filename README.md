@@ -14,6 +14,7 @@
 SSHable is a small local app that remembers how to sign in to every machine in a homelab and keeps an SSH connection open for each host you switch on, so `ssh` in the terminal goes through without a password, code or key. All credentials live in one strongly encrypted file on your own computer that you can copy to another machine. There is no server. It runs on Linux and macOS.
 
 - [Idea](docs/product/idea.md)
+- [Architecture](docs/ARCHITECTURE.md)
 - [Requirements](docs/product/requirements.md)
 - [Requirement coverage](docs/product/coverage.md)
 - [Control path and terminal setup](docs/control-path.md)
