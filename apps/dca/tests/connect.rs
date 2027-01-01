@@ -375,7 +375,10 @@ fn failures_say_why_and_leave_the_host_off() {
     };
     let error = enable(&wrong).expect_err("refused");
     assert!(
-        matches!(error, ConnectError::WrongPassword | ConnectError::Denied),
+        matches!(
+            error,
+            ConnectError::WrongPassword | ConnectError::EndedAfterSecret
+        ),
         "{error:?}"
     );
 
@@ -395,7 +398,7 @@ fn failures_say_why_and_leave_the_host_off() {
         "{error:?}"
     );
 
-    // No TOTP secret stored: the code prompt is refused and named. The macOS sshd has no such user.
+    // No TOTP secret stored: the code prompt is refused. The macOS sshd has no such user.
     #[cfg(target_os = "linux")]
     {
         let missing = Host {
@@ -405,7 +408,7 @@ fn failures_say_why_and_leave_the_host_off() {
         };
         let error = enable(&missing).expect_err("refused");
         assert!(
-            matches!(error, ConnectError::Prompt(ref prompt) if prompt.contains("Verification code")),
+            matches!(error, ConnectError::Prompt { sent_secret: true }),
             "{error:?}"
         );
     }
@@ -425,7 +428,7 @@ fn failures_say_why_and_leave_the_host_off() {
         ..host("sshable-pw")
     };
     let error = enable(&closed).expect_err("refused");
-    assert!(matches!(error, ConnectError::Unreachable(_)), "{error:?}");
+    assert!(matches!(error, ConnectError::SignInFailed), "{error:?}");
     for user in ["sshable-pw", "sshable-totp"] {
         assert!(!socket(&control, user).exists());
     }
@@ -452,6 +455,24 @@ fn token(pin: Option<&str>) -> Key {
 }
 
 /// `ssh` signs through SoftHSM (`PKCS11Provider`) and SSHable answers its PIN prompt.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn a_login_banner_does_not_supply_the_failure_message() {
+    let scratch = Scratch::new("banner");
+    let host = host("sshable-banner");
+    let connections = scratch.connections(&[&host], &[]);
+    let error = connections
+        .enable(&host.id, &scratch.control())
+        .expect_err("host has no saved password");
+    assert!(matches!(error, ConnectError::Prompt { sent_secret: false }));
+    assert!(
+        !error
+            .to_string()
+            .contains("SSHable integration test environment")
+    );
+}
+
 #[test]
 #[ignore = "needs scripts/tests/sshd.sh"]
 fn pkcs11_token_host() {
@@ -467,7 +488,7 @@ fn pkcs11_token_host() {
         .test(Login::new(&host, &[token(None)]).expect("login"))
         .expect_err("no PIN");
     assert!(
-        matches!(error, ConnectError::Prompt(ref prompt) if prompt.starts_with("Enter PIN for")),
+        matches!(error, ConnectError::Prompt { sent_secret: false }),
         "{error:?}"
     );
 }
