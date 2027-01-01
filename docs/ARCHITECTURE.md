@@ -24,15 +24,25 @@ SSHable is a local desktop tool for people who manage their own SSH hosts. The a
 
 The UI is bundled into each desktop shell. Shared packages never import an app. The workspace enforces this through its [dependency boundaries](../boundaries.config.mjs). SSHable has no service, account, cloud sync, or telemetry.
 
-## State and trust boundaries
+## State and Trust Boundaries
 
-- **Storage.** Each host has an address, user, authentication settings, and trusted host keys. RSAuth supplies the offline vault. The user opens it with a configured password, hardware key, or optional recovery key. Host data and named secrets travel in the encrypted store. Local preferences and rollback bookkeeping stay with the machine. [Store lifecycle](adr/002-encrypted-store.md) · [Moving the store](moving-the-store.md)
-- **Connections.** The native package starts and supervises OpenSSH. Host-key validation, askpass, and the private agent run through the native boundary. OpenSSH control sockets are accessible to the current user. Editing, disabling, or deleting a host must leave its runtime state consistent with its saved settings. [Connection engine](adr/001-connection-engine.md) · [Control path](control-path.md)
-- **Locking.** The store locks manually or through available desktop events. Linux uses logind and D-Bus desktop services. Active connections can stay open according to the user's policy. Sign-in and clipboard operations must respect the store's lock state. [Locking](locking.md)
-- **Secrets outside the store.** The hardware key handles its own key operations. The picker copies secrets only on user action. The app clears an unchanged copied secret after its timeout and forgets the last selection on lock. Structured logs and error messages exclude secret values. [Hardware keys](adr/003-security-key-client.md) · [Quick secrets](quick-secrets.md)
+| Boundary | What SSHable checks |
+| --- | --- |
+| Webview and native commands | The bundled UI sends local requests. Rust verifies store state, authorization, host inputs, and whether a request may use saved credentials. Credential enrollment requires the existing password or approval from an enrolled security key. Resetting a password through Recovery requires the existing recovery key. |
+| Store and local state | RSAuth validates and opens the encrypted store. Local history remembers the last accepted key ID and epoch. The app checks for file replacement before opening or saving. A user can export the version already in memory. |
+| Previous copy | Recovery requires an explicit selection and a valid credential. The app checks both files before replacing the primary and keeps the damaged original beside it. |
+| Local helpers and SSH | OpenSSH verifies pinned host keys. The broker and signing agent verify local peer identity. Reusing stored credentials with an added host key requires confirmation in Rust. Connection failures use local broker events and the locally calculated fingerprint of the offered host key. |
+| Runtime and lock state | The app cancels pending sign-ins on lock and waits briefly for cleanup. The default can keep established terminal sessions open. Linux checks process identity before cleaning up an old master. |
+| Clipboard and logs | Quick-secret copies require user action. The app clears an unchanged copy on expiry and clears the last selection on lock. Logs exclude credential values and raw SSH diagnostics. |
 
-## Linux verification
+The local user can use their existing terminal sessions while the store is locked under the default policy. An unlocked desktop can use the app's configured quick-secret actions. These are documented capabilities. [Threat model](adr/002-encrypted-store.md#threat-model) · [Locking](locking.md) · [Connections](connections.md) · [Moving the store](moving-the-store.md)
 
-Use disposable store files and an isolated OpenSSH server for unlock, error recovery, control-socket reuse, reconnect, and shutdown tests. Verify desktop event handling on actual sessions and hardware sign-in with a physical key. Build the .deb and AppImage in GitHub Actions and verify the .deb installs and starts on the supported Ubuntu releases.
+A sync tool that ignores the store's advisory lock can still race the final file replacement. A hardware or OS call can also outlast the app's cancellation wait. Keep active stores outside folders with competing writers and check the desktop lock status for the current session.
 
-The [issue queue](https://github.com/host39/sshable/issues) tracks outstanding implementation and verification. The documented guarantees still need work on physical FIDO2 validation (#35), lock and connection lifecycle (#68–70, #75), local recovery (#71–74), credential binding (#76), Linux build provenance (#77), and connection status (#78). See the [developer checks](dev.md#checks) for the commands and CI coverage.
+A PKCS#11 provider is a local library that OpenSSH loads as code. The user must trust the library and the account that maintains it. [Token keys](hosts.md) · [Provider registration review](https://github.com/host39/sshable/issues/114)
+
+## Linux Verification
+
+GitHub Actions runs the native and frontend checks, disposable OpenSSH connection tests, and dependency and workflow audits. Release CI verifies the downloaded AppImage tools before using them in a network-isolated build. It installs the .deb on Ubuntu 22.04 and 24.04 and checks graceful shutdown. The live OpenSSH suite verifies cleanup with an authenticated master and exercises credential use, host-key changes, retries, and lock cancellation. Private D-Bus fixtures cover lock-signal handling and logind owner changes. [Developer checks](dev.md#checks) · [Release workflow](../.github/workflows/release.yml)
+
+The remaining environment and owner checks are tracked in [physical FIDO2 validation](https://github.com/host39/sshable/issues/35), [desktop lock validation](https://github.com/host39/sshable/issues/75), [OpenSSH version and platform coverage](https://github.com/host39/sshable/issues/79), [repository security settings](https://github.com/host39/sshable/issues/80), and [owner-controlled defense in depth](https://github.com/host39/sshable/issues/44).

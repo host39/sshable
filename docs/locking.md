@@ -1,6 +1,6 @@
 # Locking
 
-The store locks on its own before the machine sleeps, when the screen locks and after the session has been idle, and while it is unlocked its secrets stay out of swap (#32, [ADR-002](adr/002-encrypted-store.md)). `packages/native/src/triggers/` and `packages/native/src/store/pin.rs` hold the code.
+The store can lock automatically on sleep, screen lock, and inactivity when the desktop provides those signals. While the store is unlocked, SSHable tries to keep secret memory out of swap (#32, [ADR-002](adr/002-encrypted-store.md)). `packages/native/src/triggers/` and `packages/native/src/store/pin.rs` hold the code.
 
 ## Lock Triggers
 
