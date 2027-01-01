@@ -475,13 +475,23 @@ impl Store {
         Ok(id)
     }
 
-    /// Replaces host `id`'s fields with `input` and saves.
-    pub fn edit_host(&mut self, id: &str, input: &HostInput) -> Result<(), StoreError> {
-        let mut body = self.body()?.clone();
+    /// Saves the edit and reports whether it changes the host’s sign-in.
+    pub fn edit_host(&mut self, id: &str, input: &HostInput) -> Result<bool, StoreError> {
+        let before = self.body()?;
+        let mut body = before.clone();
         body.edit_host(id, input, &mut item_id)?;
+        let old = before.host(id)?;
+        let new = body.host(id)?;
+        let sign_in_changed = old.address != new.address
+            || old.port != new.port
+            || old.user != new.user
+            || old.password != new.password
+            || old.totp != new.totp
+            || old.key != new.key
+            || old.host_keys != new.host_keys;
         self.save(body)?;
         tracing::info!(host_id = %id, "native.host.edited");
-        Ok(())
+        Ok(sign_in_changed)
     }
 
     /// Removes host `id` and saves. Disabling it first is the caller's part (#17).

@@ -21,7 +21,8 @@ A watcher thread looks at every enabled host once a second (#18):
 | --- | --- |
 | The master exits: a server restart, a crash, or its keep-alives giving up (`ServerAliveInterval=15`, `ServerAliveCountMax=3`, about 45 seconds of silence) | Removes the old socket and signs in again at the same path |
 | The machine woke from sleep (the wall clock ran ahead of the monotonic clock), or the network changed: the routes and addresses in `/proc/net` on Linux, the interfaces' addresses on macOS (another network, a VPN) | Runs `true` on each host through its socket. No answer in 10 seconds means the link is dead: the master is stopped and SSHable signs in again. Waiting hosts retry at once |
-| `Connections::check`, called after an unlock, a host edit or Retry | Same as a wake, and the failure count starts again |
+| Unlock | Probes live connections and wakes pending hosts. Stopped hosts stay stopped |
+| Retry or a change to a host’s sign-in settings | Restarts the retry budget for that host only |
 
 Each reconnect reads the host from the unlocked store again, so an edited password is used. After a TOTP sign-in SSHable waits for the next code period, since servers often refuse a code they have seen.
 
@@ -30,7 +31,7 @@ Each reconnect reads the host from the unlocked store again, so an edited passwo
 | Connected | The master answers |
 | Reconnecting | Signing in again, or waiting 2, 4, 8 or 16 seconds after a failure; the last reason is shown |
 | Failed, retrying | Five reconnects failed: the last reason is shown and SSHable tries every 5 minutes until the host is turned off |
-| Failed | The server refused the sign-in or the host key changed. SSHable does not retry on its own, so a wrong password never locks the account; Retry, editing the host or unlocking tries again |
+| Failed | The server refused the sign-in, the host key changed, or the retry limit was reached after sending a secret. SSHable waits for Retry or a change to that host’s sign-in settings |
 | Touch Your Key, Enter PIN | The sign-in waits for the person at the host's security key |
 | Locked | The connection dropped while the store was locked (`whileLocked: keepOpen`, the owner's default in #14). It reconnects after the unlock |
 
@@ -63,6 +64,7 @@ The agent is a small synchronous implementation of the three agent messages a cl
 | The server asked "…" | A prompt SSHable does not answer, or a secret the host does not have |
 | Refused sign-in | `Permission denied` for another reason, such as a key the server does not accept |
 | The security key did not sign | No key connected, another key, no touch, a blocked PIN or Cancel. SSHable waits for Retry |
+| Sign-in ended after sending a secret | The connection ended after SSHable answered a password, code or PIN prompt. A reconnect gets at most one automatic attempt after such a failure |
 | Cannot be reached | Connection refused, unknown name, timeout, no route |
 
 A failed sign-in leaves the host off and no socket behind. Logs name the host by id and the failure by a short code, never the address, the prompt or `ssh`'s output.

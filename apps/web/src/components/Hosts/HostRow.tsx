@@ -154,7 +154,7 @@ export const HostRow: FC<{ host: HostView }> = ({ host }) => {
       )}
       {failed && (
         <div>
-          <Button variant="white" onClick={() => act(api.retry)}>
+          <Button variant="white" onClick={() => act(() => api.retry(host.id))}>
             Retry
           </Button>
         </div>

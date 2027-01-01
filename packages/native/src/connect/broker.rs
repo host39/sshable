@@ -51,6 +51,12 @@ pub(crate) struct Notes {
     pub refused: Option<String>,
 }
 
+impl Notes {
+    pub(super) fn sent_secret(&self) -> bool {
+        self.passwords != 0 || self.codes != 0 || self.pins != 0
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Prompt {
     Password,
