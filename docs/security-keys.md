@@ -49,6 +49,8 @@ None: macOS lets apps use USB security keys without a permission. Touch ID and p
 2. The key's `hmac-secret` output for the slot's salt unwraps the store's data key (RSAuth's vault). It never leaves the Rust process.
 3. One request runs at a time. It ends after 60 seconds without an answer, on Cancel, and when the store locks or another store opens.
 
+Locking the store cancels a pending SSH touch or PIN request, including when using Test Connection. SSHable waits up to two seconds for sign-in cleanup.
+
 ## Tests
 
 | Test | Covers |

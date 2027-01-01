@@ -239,6 +239,7 @@ impl App {
             password,
         )?);
         *guard(&self.problem) = None;
+        self.connections.resume(&self.settings().control_path);
         Ok(())
     }
 
@@ -251,22 +252,28 @@ impl App {
         if anyway {
             opened.forget_seen()?;
         }
-        Ok(opened.unlock_loaded(password)?)
+        opened.unlock_loaded(password)?;
+        self.connections.resume(&self.settings().control_path);
+        Ok(())
     }
 
     /// Unlocks with a connected security key (#15), like [`App::unlock`]. Blocks until the person
     /// touched it; the store stays free meanwhile, so the window and the lock triggers go on.
     pub fn unlock_with_key(&self, pin: Option<&str>, anyway: bool) -> Result<(), Failure> {
-        let (_, header, seen) = {
+        let (_attempt, (_, header, seen), cancel) = {
             let mut store = self.store();
             let opened = store.as_mut().ok_or(StoreError::Locked)?;
             self.refresh_for_unlock(opened)?;
             if anyway {
                 opened.forget_seen()?;
             }
-            opened.vault()?
+            let cancel = self.request();
+            (
+                self.connections.track_key_request(&cancel)?,
+                opened.vault()?,
+                cancel,
+            )
         };
-        let cancel = self.request();
         let mut key = StoreKey::new(&self.security_keys, pin, &cancel);
         let unlocked = native::unlock(&mut key, &mut OsRandom, RP_ID, &header, seen);
         let (keys, _) = unlocked.map_err(|error| failed(key, error.into()))?;
@@ -274,10 +281,12 @@ impl App {
         if cancel.load(Ordering::Acquire) {
             return Err(FidoError::Cancelled.into());
         }
-        Ok(store
+        store
             .as_mut()
             .ok_or(StoreError::Locked)?
-            .unlock_with(keys)?)
+            .unlock_with(keys)?;
+        self.connections.resume(&self.settings().control_path);
+        Ok(())
     }
 
     /// Lets the one connected security key open the store, as `name`, after checking the password
@@ -289,14 +298,15 @@ impl App {
         password: Option<&str>,
         pin: Option<&str>,
     ) -> Result<(), Failure> {
-        let (keys, (id, header, _), label) = {
+        let (_attempt, keys, (id, header, _), label, cancel) = {
             let store = self.store();
             let opened = store.as_ref().ok_or(StoreError::Locked)?;
             let label = opened.security_key_label(name)?;
             opened.confirm(password)?;
-            (opened.data_key()?, opened.vault()?, label)
+            let cancel = self.request();
+            let attempt = self.connections.track_key_request(&cancel)?;
+            (attempt, opened.data_key()?, opened.vault()?, label, cancel)
         };
-        let cancel = self.request();
         let mut key = StoreKey::new(&self.security_keys, pin, &cancel);
         let setup = setup(&id, &header.slots);
         let enrolled = native::enroll(&mut key, &mut OsRandom, &keys, &setup, &label);
@@ -305,7 +315,7 @@ impl App {
         // Another store, or this one rotated meanwhile, has another key, which this slot does not
         // wrap.
         let (now, vault, _) = store.vault()?;
-        if now != id || vault.kid != header.kid {
+        if cancel.load(Ordering::Acquire) || now != id || vault.kid != header.kid {
             return Err(FidoError::Cancelled.into());
         }
         Ok(store.add_security_key(slot, name)?)
@@ -322,8 +332,15 @@ impl App {
 
     /// Lets the connected security key open the store's new key. Blocks until it was touched.
     pub fn rotate_key(&self, pin: Option<&str>) -> Result<RotationView, Failure> {
-        let left = self.unlocked()?.rotation()?;
-        let cancel = self.request();
+        let (_attempt, left, cancel) = {
+            let store = self.unlocked()?;
+            let cancel = self.request();
+            (
+                self.connections.track_key_request(&cancel)?,
+                store.rotation()?,
+                cancel,
+            )
+        };
         let mut key = StoreKey::new(&self.security_keys, pin, &cancel);
         let touched = Target::slots(RP_ID, &left)
             .and_then(|targets| request_options(&mut OsRandom, RP_ID, &targets))
@@ -393,19 +410,24 @@ impl App {
     /// default, since the person may be using them, or all closed. Enabled hosts stay enabled
     /// and come back after the unlock.
     pub fn lock(&self) {
-        self.cancel_request();
-        if let Some(opened) = self.store().as_mut() {
-            opened.lock();
-        }
-        guard(&self.found).clear();
-        guard(&self.last).take();
-        self.clipboard.wipe();
-        let settings = self.settings();
-        if settings.while_locked == WhileLocked::CloseAll {
-            for id in &settings.enabled {
-                self.connections.suspend(id);
+        {
+            let mut store = self.store();
+            self.cancel_request();
+            self.connections.pause();
+            if let Some(opened) = store.as_mut() {
+                opened.lock();
+            }
+            guard(&self.found).clear();
+            guard(&self.last).take();
+            self.clipboard.wipe();
+            let settings = self.settings();
+            if settings.while_locked == WhileLocked::CloseAll {
+                for id in &settings.enabled {
+                    self.connections.suspend(id);
+                }
             }
         }
+        self.connections.wait_for_sign_ins();
     }
 
     /// Opens another store file (#20) and remembers it. Every host of the current store is
@@ -482,7 +504,9 @@ impl App {
         if anyway {
             opened.forget_seen()?;
         }
-        Ok(opened.recover_loaded(key, new)?)
+        opened.recover_loaded(key, new)?;
+        self.connections.resume(&self.settings().control_path);
+        Ok(())
     }
 
     pub fn add_host(&self, form: HostForm) -> Result<String, Failure> {
@@ -539,14 +563,13 @@ impl App {
 
     /// Test Connection: signs in once with the form as it is, saved or not, then closes.
     pub fn test(&self, id: Option<&str>, form: HostForm) -> Result<(), Failure> {
-        let input = form.input();
-        let login = {
+        self.connections.test_from(|| {
+            let input = form.input();
             let store = self.store();
             let body = store.as_ref().ok_or(StoreError::Locked)?.body()?;
             let host = body.draft(id, &input)?;
-            Login::new(&host, &body.keys)?
-        };
-        Ok(self.connections.test(login)?)
+            Ok(Login::new(&host, &body.keys)?)
+        })
     }
 
     /// The host keys the server offers, for the form to accept.
@@ -692,19 +715,16 @@ impl App {
         if self.connections.state(host) != Some(State::Connected) {
             return Err(Failure::message("That host is not connected."));
         }
-        let value = {
-            let store = self.store();
-            let body = store.as_ref().ok_or(StoreError::Locked)?.body()?;
-            let stored = body
-                .host(host)?
-                .secrets
-                .iter()
-                .find(|stored| stored.id == secret)
-                .ok_or(StoreError::NotFound)?;
-            Zeroizing::new(stored.value.clone())
-        };
+        let store = self.store();
+        let body = store.as_ref().ok_or(StoreError::Locked)?.body()?;
+        let stored = body
+            .host(host)?
+            .secrets
+            .iter()
+            .find(|stored| stored.id == secret)
+            .ok_or(StoreError::NotFound)?;
         self.clipboard
-            .copy(&value, self.settings().clipboard())
+            .copy(&stored.value, self.settings().clipboard())
             .map_err(|error| {
                 Failure::message(format!("The clipboard could not be used: {error}"))
             })?;
@@ -743,11 +763,9 @@ impl App {
     }
 
     /// The enabled hosts that are not running, to turn back on after an unlock with
-    /// [`App::reconnect`] (each may take a while), after checking the running ones.
+    /// [`App::reconnect`] (each may take a while).
     pub fn waiting(&self) -> Vec<String> {
-        let settings = self.settings();
-        self.connections.resume(&settings.control_path);
-        settings
+        self.settings()
             .enabled
             .into_iter()
             .filter(|id| self.connections.state(id).is_none())

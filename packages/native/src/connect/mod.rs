@@ -11,6 +11,7 @@
 
 mod agent;
 mod ask;
+mod attempts;
 mod broker;
 mod helper;
 mod peer;
@@ -35,6 +36,7 @@ use zeroize::Zeroizing;
 
 use crate::connect::agent::{Agent, Signing};
 use crate::connect::ask::{Asks, Device};
+use crate::connect::attempts::{Attempt, Attempts};
 use crate::connect::broker::{Broker, Notes, Session};
 use crate::connect::helper::{BROKER, KNOWN};
 use crate::connect::watch::Watch;
@@ -50,6 +52,7 @@ const SIGN_IN: Duration = Duration::from_secs(45);
 const SIGN_IN_BY_HAND: Duration = Duration::from_secs(110);
 /// How long a master gets to exit after `ssh -O exit` before it is killed.
 const EXIT: Duration = Duration::from_secs(3);
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(100);
 /// How often the watcher looks at the masters, the clock and the network.
 const TICK: Duration = Duration::from_secs(1);
@@ -105,6 +108,7 @@ struct Shared {
     logins: Box<Logins>,
     security_keys: Arc<SecurityKeys>,
     asks: Arc<Asks>,
+    attempts: Attempts,
     /// Enabled hosts by id. The watcher waits on `signal` with this lock.
     hosts: Mutex<HashMap<String, Entry>>,
     signal: Condvar,
@@ -330,6 +334,7 @@ impl Connections {
             logins: Box::new(logins),
             security_keys,
             asks: Arc::default(),
+            attempts: Attempts::default(),
             hosts: Mutex::new(HashMap::new()),
             signal: Condvar::new(),
             checked: AtomicBool::new(false),
@@ -351,11 +356,12 @@ impl Connections {
     /// host off. An enabled host stays as it is.
     pub fn enable(&self, id: &str, control: &ControlPath) -> Result<(), ConnectError> {
         let cancel = Arc::new(AtomicBool::new(false));
-        {
+        let _attempt = {
             let mut hosts = self.shared.hosts();
             if hosts.contains_key(id) {
                 return Ok(());
             }
+            let attempt = self.shared.attempts.begin(&cancel)?;
             hosts.insert(
                 id.to_owned(),
                 Entry {
@@ -369,7 +375,8 @@ impl Connections {
                     signed_in: None,
                 },
             );
-        }
+            attempt
+        };
         let result =
             (self.shared.logins)(id).and_then(|login| self.shared.sign_in(login, control, &cancel));
         let mut hosts = self.shared.hosts();
@@ -442,7 +449,35 @@ impl Connections {
                 entry.control = control.clone();
             }
         }
+        self.shared.attempts.resume();
         self.check();
+    }
+
+    /// Disallow sign-ins and cancel the ones that already started.
+    pub fn pause(&self) {
+        let mut hosts = self.shared.hosts();
+        self.shared.attempts.pause();
+        for entry in hosts.values_mut() {
+            if matches!(entry.phase, Phase::Starting | Phase::Busy) {
+                drop(entry.suspend());
+            }
+        }
+    }
+
+    /// Includes the store's security key request in the cancellation wait.
+    pub(crate) fn track_key_request(
+        &self,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Attempt<'_>, ConnectError> {
+        self.shared.attempts.key_request(cancel)
+    }
+
+    /// Wait for cancelled operations to release their secrets. Hardware or an OS call can
+    /// outlast the sleep inhibitor deadline.
+    pub fn wait_for_sign_ins(&self) {
+        if !self.shared.attempts.wait_for_cancelled(LOCK_WAIT) {
+            tracing::warn!("native.connection.cancel-timeout");
+        }
     }
 
     /// An explicit retry or a sign-in edit may rearm only the named host.
@@ -460,28 +495,7 @@ impl Connections {
             let Some(entry) = hosts.get_mut(id) else {
                 return;
             };
-            entry.check_requested = false;
-            if matches!(entry.phase, Phase::Stopped) {
-                return;
-            }
-            entry.cancel.store(true, Ordering::Release);
-            entry.cancel = Arc::new(AtomicBool::new(false));
-            let phase = if matches!(entry.phase, Phase::Starting | Phase::Busy) {
-                if entry.sent_secret_on_failure {
-                    entry.reason = Some(ConnectError::EndedAfterSecret.to_string());
-                    Phase::Stopped
-                } else {
-                    // An interrupted sign-in might already have sent its secret.
-                    entry.sent_secret_on_failure = true;
-                    Phase::Locked
-                }
-            } else {
-                Phase::Locked
-            };
-            match std::mem::replace(&mut entry.phase, phase) {
-                Phase::Up(master) => Some(master),
-                _ => None,
-            }
+            entry.suspend()
         };
         if let Some(master) = master {
             stop(master);
@@ -490,12 +504,20 @@ impl Connections {
 
     /// Test Connection: signs in once with `login` on a socket of its own, then closes it.
     pub fn test(&self, login: Login) -> Result<(), ConnectError> {
+        self.test_from(|| Ok(login))
+    }
+
+    /// Obtains the draft only after sign-in is admitted.
+    pub(crate) fn test_from<E>(&self, login: impl FnOnce() -> Result<Login, E>) -> Result<(), E>
+    where
+        E: From<ConnectError>,
+    {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let _attempt = self.shared.attempts.begin(&cancel)?;
+        let login = login()?;
         let pattern = format!("{}/test-%C", self.shared.runtime.display());
-        let control = ControlPath::new(pattern)?;
-        match self
-            .shared
-            .sign_in(login, &control, &AtomicBool::new(false))
-        {
+        let control = ControlPath::new(pattern).map_err(ConnectError::from)?;
+        match self.shared.sign_in(login, &control, &cancel) {
             Ok(master) => {
                 stop(master);
                 tracing::info!("native.connection.tested");
@@ -503,7 +525,7 @@ impl Connections {
             }
             Err(error) => {
                 tracing::info!(reason = error.code(), "native.connection.test-failed");
-                Err(error)
+                Err(error.into())
             }
         }
     }
@@ -511,6 +533,7 @@ impl Connections {
     /// Closes every master and removes every socket, as quitting does. Reconnects in flight stop.
     pub fn close(&self) {
         self.shared.closed.store(true, Ordering::Release);
+        self.shared.attempts.close();
         self.shared.signal.notify_all();
         let watcher = self
             .watcher
@@ -539,6 +562,7 @@ impl Connections {
         for worker in workers {
             let _ = worker.join();
         }
+        self.wait_for_sign_ins();
     }
 }
 
@@ -675,9 +699,12 @@ impl Shared {
         if cancel.load(Ordering::Acquire) {
             return;
         }
-        let result = self
-            .login(&id, signed_in, &cancel)
-            .and_then(|login| self.sign_in(login, &control, &cancel));
+        let mut attempt = None;
+        let result = self.attempts.begin(&cancel).and_then(|active| {
+            attempt = Some(active);
+            self.login(&id, signed_in, &cancel)
+                .and_then(|login| self.sign_in(login, &control, &cancel))
+        });
         let mut hosts = self.hosts();
         let Some(entry) = hosts
             .get_mut(&id)
@@ -739,8 +766,11 @@ impl Shared {
         &self,
         login: Login,
         control: &ControlPath,
-        cancel: &AtomicBool,
+        cancel: &Arc<AtomicBool>,
     ) -> Result<Master, ConnectError> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(ConnectError::Cancelled);
+        }
         if login.host_keys.is_empty() {
             return Err(ConnectError::NoHostKey);
         }
@@ -828,12 +858,16 @@ impl Shared {
             // Away from the terminal SSHable may run in, so a Ctrl-C there is SSHable's alone.
             .process_group(0);
         let session = Session {
+            cancel: Arc::clone(cancel),
             password,
             totp,
             pin,
             host_keys,
             notes: Notes::default(),
         };
+        if cancel.load(Ordering::Acquire) {
+            return Err(ConnectError::Cancelled);
+        }
         let mut child = self.broker.spawn(&mut command, session)?;
         let pid = child.id();
         owner.store(pid, std::sync::atomic::Ordering::Release);
@@ -892,6 +926,31 @@ impl Shared {
 }
 
 impl Entry {
+    fn suspend(&mut self) -> Option<Master> {
+        self.check_requested = false;
+        if matches!(self.phase, Phase::Stopped) {
+            return None;
+        }
+        self.cancel.store(true, Ordering::Release);
+        self.cancel = Arc::new(AtomicBool::new(false));
+        let phase = if matches!(self.phase, Phase::Starting | Phase::Busy) {
+            if self.sent_secret_on_failure {
+                self.reason = Some(ConnectError::EndedAfterSecret.to_string());
+                Phase::Stopped
+            } else {
+                // An interrupted sign-in might already have sent its secret.
+                self.sent_secret_on_failure = true;
+                Phase::Locked
+            }
+        } else {
+            Phase::Locked
+        };
+        match std::mem::replace(&mut self.phase, phase) {
+            Phase::Up(master) => Some(master),
+            _ => None,
+        }
+    }
+
     fn record_failure(&mut self, error: &ConnectError) {
         match error {
             ConnectError::Locked => self.phase = Phase::Locked,
