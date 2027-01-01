@@ -26,6 +26,7 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         unlock,
         lock,
         open_store,
+        open_previous_store,
         export_store,
         unlock_with_key,
         add_security_key,
@@ -324,6 +325,11 @@ async fn lock(handle: AppHandle) -> Result<(), Failure> {
         Ok(())
     })
     .await
+}
+
+#[tauri::command]
+async fn open_previous_store(handle: AppHandle) -> Result<(), Failure> {
+    run(handle, App::open_previous_store).await
 }
 
 /// Open Store: picks a store file and opens it. `false` when the person cancelled.

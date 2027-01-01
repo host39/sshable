@@ -832,3 +832,40 @@ fn a_changed_way_in_or_a_lock_stops_a_rotation() {
     app.lock();
     app.unlock("another long password", false).expect("kept");
 }
+
+#[test]
+fn an_unreadable_store_offers_the_previous_copy_and_preserves_the_original() {
+    let scratch = Scratch::new("previous-copy");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    app.add_host(form("first")).expect("saved");
+    app.add_host(HostForm {
+        address: "192.0.2.41".to_owned(),
+        ..form("second")
+    })
+    .expect("saved again");
+    drop(app);
+    let path = scratch.0.join("data/store.sshable");
+    std::fs::write(&path, b"{").expect("store damaged");
+
+    let app = scratch.app();
+    let status = app.status();
+    assert!(status.problem.is_some());
+    assert!(status.previous_copy.is_some());
+    app.open_previous_store().expect("select previous");
+    assert!(app.status().using_previous_copy);
+    assert!(app.unlock("wrong password here", false).is_err());
+    assert_eq!(std::fs::read(&path).expect("untouched damage"), b"{");
+
+    app.unlock(PASSWORD, false).expect("restore selected copy");
+    let status = app.status();
+    assert_eq!(status.store, StoreState::Unlocked);
+    assert_eq!(status.hosts.len(), 1);
+    assert_eq!(status.hosts[0].name, "first");
+    assert!(
+        status
+            .recovered_copy_notice
+            .expect("preservation notice")
+            .contains(".damaged-")
+    );
+}
