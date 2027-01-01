@@ -924,3 +924,69 @@ fn failed_rebuild_leaves_invalid_history_visible_after_restart() {
             .contains("unreadable copy")
     );
 }
+
+#[test]
+fn new_host_keys_require_authorization_to_reuse_saved_credentials() {
+    let scratch = Scratch::new("host-key-change");
+    let mut store = scratch.create();
+    let original = HostInput {
+        password: Change::Set(Zeroizing::new("host password".to_owned())),
+        ..input("router")
+    };
+    let id = store.add_host(&original).expect("new host");
+    let updated = HostInput {
+        address: "198.51.100.91".to_owned(),
+        host_keys: vec![HOST_KEY.to_owned()],
+        ..input("router")
+    };
+
+    assert!(matches!(
+        store.draft_host(Some(&id), &updated, None),
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        store.edit_host(&id, &updated),
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        store.draft_host(Some(&id), &updated, Some(OTHER)),
+        Err(StoreError::WrongPassword)
+    ));
+    assert!(matches!(
+        store.edit_host_with_password(&id, &updated, Some(OTHER)),
+        Err(StoreError::WrongPassword)
+    ));
+    assert_eq!(
+        store
+            .draft_host(Some(&id), &updated, Some(PASSWORD))
+            .expect("authorized draft")
+            .password
+            .as_deref(),
+        Some("host password")
+    );
+    store
+        .edit_host_with_password(&id, &updated, Some(PASSWORD))
+        .expect("authorized save");
+
+    let moved = HostInput {
+        name: "gateway".to_owned(),
+        address: "198.51.100.92".to_owned(),
+        user: "operator".to_owned(),
+        ..updated
+    };
+    store.edit_host(&id, &moved).expect("keeps the same key");
+    let removed = HostInput {
+        host_keys: Vec::new(),
+        ..moved
+    };
+    store.edit_host(&id, &removed).expect("only removes a key");
+    let fresh = HostInput {
+        name: "other host".to_owned(),
+        address: "198.51.100.93".to_owned(),
+        host_keys: vec![HOST_KEY.to_owned()],
+        ..original
+    };
+    store
+        .add_host(&fresh)
+        .expect("new host with new credentials");
+}

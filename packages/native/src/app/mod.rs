@@ -507,8 +507,20 @@ impl App {
 
     /// Saves the edit and re-arms this host when its sign-in details change.
     pub fn edit_host(&self, id: &str, form: HostForm) -> Result<(), Failure> {
+        self.edit_host_with_password(id, form, None)
+    }
+
+    pub(crate) fn edit_host_with_password(
+        &self,
+        id: &str,
+        form: HostForm,
+        store_password: Option<&str>,
+    ) -> Result<(), Failure> {
         let input = form.input();
-        if self.unlocked()?.edit_host(id, &input)? {
+        if self
+            .unlocked()?
+            .edit_host_with_password(id, &input, store_password)?
+        {
             self.connections.check_host(id);
         }
         Ok(())
@@ -554,12 +566,20 @@ impl App {
 
     /// Test Connection: signs in once with the form as it is, saved or not, then closes.
     pub fn test(&self, id: Option<&str>, form: HostForm) -> Result<(), Failure> {
+        self.test_with_password(id, form, None)
+    }
+
+    pub(crate) fn test_with_password(
+        &self,
+        id: Option<&str>,
+        form: HostForm,
+        store_password: Option<&str>,
+    ) -> Result<(), Failure> {
         self.connections.test_from(|| {
             let input = form.input();
-            let store = self.store();
-            let body = store.as_ref().ok_or(StoreError::Locked)?.body()?;
-            let host = body.draft(id, &input)?;
-            Ok(Login::new(&host, &body.keys)?)
+            let store = self.unlocked()?;
+            let host = store.draft_host(id, &input, store_password)?;
+            Ok(Login::new(&host, &store.body()?.keys)?)
         })
     }
 

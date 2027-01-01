@@ -405,8 +405,21 @@ async fn add_host(handle: AppHandle, form: HostForm) -> Result<String, Failure> 
 }
 
 #[tauri::command]
-async fn edit_host(handle: AppHandle, id: String, form: HostForm) -> Result<(), Failure> {
-    run(handle, move |app| app.edit_host(&id, form)).await
+async fn edit_host(
+    handle: AppHandle,
+    id: String,
+    form: HostForm,
+    store_password: Option<String>,
+) -> Result<(), Failure> {
+    let store_password = store_password.map(zeroize::Zeroizing::new);
+    run(handle, move |app| {
+        app.edit_host_with_password(
+            &id,
+            form,
+            store_password.as_ref().map(|value| value.as_str()),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -434,8 +447,21 @@ async fn retry(handle: AppHandle, id: String) -> Result<(), Failure> {
 }
 
 #[tauri::command]
-async fn test_host(handle: AppHandle, id: Option<String>, form: HostForm) -> Result<(), Failure> {
-    run(handle, move |app| app.test(id.as_deref(), form)).await
+async fn test_host(
+    handle: AppHandle,
+    id: Option<String>,
+    form: HostForm,
+    store_password: Option<String>,
+) -> Result<(), Failure> {
+    let store_password = store_password.map(zeroize::Zeroizing::new);
+    run(handle, move |app| {
+        app.test_with_password(
+            id.as_deref(),
+            form,
+            store_password.as_ref().map(|value| value.as_str()),
+        )
+    })
+    .await
 }
 
 #[tauri::command]

@@ -607,11 +607,21 @@ impl Store {
 
     /// Saves the edit and reports whether it changes the host’s sign-in.
     pub fn edit_host(&mut self, id: &str, input: &HostInput) -> Result<bool, StoreError> {
+        self.edit_host_with_password(id, input, None)
+    }
+
+    pub(crate) fn edit_host_with_password(
+        &mut self,
+        id: &str,
+        input: &HostInput,
+        store_password: Option<&str>,
+    ) -> Result<bool, StoreError> {
         let before = self.body()?;
         let mut body = before.clone();
         body.edit_host(id, input, &mut item_id)?;
         let old = before.host(id)?;
         let new = body.host(id)?;
+        self.confirm_host_keys(old, new, input, store_password)?;
         let sign_in_changed = old.address != new.address
             || old.port != new.port
             || old.user != new.user
@@ -622,6 +632,48 @@ impl Store {
         self.save(body)?;
         tracing::info!(host_id = %id, "native.host.edited");
         Ok(sign_in_changed)
+    }
+
+    /// Resolves retained credentials for a Test Connection after checking added host keys.
+    pub(crate) fn draft_host(
+        &self,
+        id: Option<&str>,
+        input: &HostInput,
+        store_password: Option<&str>,
+    ) -> Result<Zeroizing<Host>, StoreError> {
+        let body = self.body()?;
+        let draft = Zeroizing::new(body.draft(id, input)?);
+        if let Some(id) = id {
+            self.confirm_host_keys(body.host(id)?, &draft, input, store_password)?;
+        }
+        Ok(draft)
+    }
+
+    fn confirm_host_keys(
+        &self,
+        old: &Host,
+        new: &Host,
+        input: &HostInput,
+        store_password: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let added = new.host_keys.iter().any(|key| !old.host_keys.contains(key));
+        let keeps_credential = (old.password.is_some() && matches!(input.password, Change::Keep))
+            || (old.totp.is_some() && matches!(input.totp, Change::Keep))
+            || (old.key.is_some() && old.key == new.key);
+        if !added || !keeps_credential {
+            return Ok(());
+        }
+        if !self.has_password() {
+            return Err(StoreError::Invalid(
+                "Before trusting a new host key, re-enter the host password and one-time code secret you want to keep. Clear the SSH key or choose a different one.",
+            ));
+        }
+        match store_password {
+            Some(password) => self.confirm(Some(password)),
+            None => Err(StoreError::Invalid(
+                "Enter the store password to use the stored sign-in credentials with a new host key.",
+            )),
+        }
     }
 
     /// Removes host `id` and saves. Disabling it first is the caller's part (#17).
