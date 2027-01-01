@@ -38,6 +38,8 @@ pub struct Status {
     pub problem: Option<String>,
     /// Live desktop lock capabilities on Linux.
     pub lock_triggers: Option<crate::triggers::LockAvailability>,
+    pub settings_problem: Option<String>,
+    pub startup_problem: Option<String>,
     /// Empty unless unlocked: names and addresses are encrypted too.
     pub hosts: Vec<HostView>,
     pub keys: Vec<KeyView>,
@@ -117,6 +119,8 @@ impl Status {
             path,
             problem,
             lock_triggers: None,
+            settings_problem: None,
+            startup_problem: None,
             hosts: Vec::new(),
             keys: Vec::new(),
             password: false,

@@ -28,6 +28,10 @@ Settings reports sleep, screen lock, and idle separately. **Depends on your desk
 
 The signal handlers and idle recovery can be checked with a private D-Bus session. Full desktop checks on GNOME, KDE, Xfce, Cinnamon, and Sway remain pending. Wayland's ext-idle-notify is a candidate where the compositor advertises it. It needs a Wayland session and support from the running compositor, so SSHable does not count it as an available trigger today.
 
+## Recovering Settings
+
+If SSHable cannot read some machine settings, the window reports the problem and gives the path of the preserved copy. It keeps settings that can be read. When the idle timeout or lock policy cannot be read, SSHable uses 15 minutes and closes connections on lock. If the store path was lost, open the existing store before creating one.
+
 ## Memory
 
 | Protection | How |

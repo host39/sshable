@@ -50,9 +50,13 @@ pub struct Paths {
 /// The store as the window sees it: none yet, or open (locked or not).
 type Shared = Arc<Mutex<Option<Store>>>;
 
+/// A setup failure the native window can report before application state exists.
+pub(crate) struct StartupProblem(pub Failure);
+
 pub struct App {
     settings_path: PathBuf,
     settings: Mutex<Settings>,
+    settings_problem: Option<String>,
     store: Shared,
     seen: PathBuf,
     cost: Cost,
@@ -94,7 +98,7 @@ impl App {
         board: Box<dyn Board>,
         finder: Box<dyn Finder>,
     ) -> Result<Self, Failure> {
-        let settings = Settings::load(&paths.settings)?;
+        let (settings, settings_problem) = Settings::load(&paths.settings)?;
         let store: Shared = Arc::new(Mutex::new(None));
         let reading = Arc::clone(&store);
         let security_keys = Arc::new(SecurityKeys::new(finder));
@@ -107,6 +111,7 @@ impl App {
         let app = Self {
             settings_path: paths.settings,
             settings: Mutex::new(settings),
+            settings_problem,
             store,
             seen: paths.seen,
             cost,
@@ -143,13 +148,20 @@ impl App {
         let mut status = {
             let store = self.store();
             let Some(opened) = store.as_ref() else {
-                return Status::missing(path, guard(&self.problem).clone());
+                return Status {
+                    settings_problem: self.settings_problem.clone(),
+                    ..Status::missing(path, guard(&self.problem).clone())
+                };
             };
             let Ok(body) = opened.body() else {
-                return Status::locked(path, opened);
+                return Status {
+                    settings_problem: self.settings_problem.clone(),
+                    ..Status::locked(path, opened)
+                };
             };
             Status {
                 store: StoreState::Unlocked,
+                settings_problem: self.settings_problem.clone(),
                 hosts: body
                     .hosts
                     .iter()

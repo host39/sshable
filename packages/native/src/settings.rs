@@ -6,11 +6,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::control::ControlPath;
 use crate::folders;
-use crate::store::Store;
+use crate::store::{Store, write_atomic};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -92,19 +94,131 @@ impl Settings {
         Some(folders::config()?.join("settings.json"))
     }
 
-    /// Reads the settings, or the defaults when the file does not exist yet.
-    pub fn load(path: &Path) -> io::Result<Self> {
-        let settings: Self = match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+    /// Loads machine settings, keeping the original bytes before recovering damaged input.
+    pub fn load(path: &Path) -> io::Result<(Self, Option<String>)> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok((Self::default(), None));
+            }
             Err(error) => return Err(error),
         };
-        if settings.store.as_deref().is_some_and(Path::is_relative) {
-            return Err(io::Error::other(
-                "The store path in settings.json must be absolute.",
-            ));
+        if let Ok(settings) = serde_json::from_slice::<Self>(&bytes)
+            && settings.store.as_deref().is_none_or(Path::is_absolute)
+            && settings.idle_lock_minutes <= 1440
+            && Self::CLIPBOARD_RANGE.contains(&settings.clipboard_seconds)
+            && !settings.shortcuts.pick.trim().is_empty()
+            && !settings.shortcuts.repeat.trim().is_empty()
+            && !settings
+                .shortcuts
+                .pick
+                .eq_ignore_ascii_case(&settings.shortcuts.repeat)
+        {
+            return Ok((settings, None));
         }
-        Ok(settings)
+
+        let backup = backup_settings(path, &bytes)?;
+        let (settings, reason) = Self::recover(&bytes);
+        let notice = format!(
+            "At startup, some settings could not be read. {reason} The original is saved at {}. If your store is missing, look for the existing file before creating a new one.",
+            backup.display()
+        );
+        Ok((settings, Some(notice)))
+    }
+
+    fn recover(bytes: &[u8]) -> (Self, String) {
+        let mut settings = Self {
+            while_locked: WhileLocked::CloseAll,
+            ..Self::default()
+        };
+        let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(bytes) else {
+            return (
+                settings,
+                "The settings file is not a valid JSON object. Safe defaults are in use."
+                    .to_owned(),
+            );
+        };
+        let mut invalid = Vec::new();
+        recover_field(
+            &mut fields,
+            "controlPath",
+            &mut settings.control_path,
+            |_| true,
+            &mut invalid,
+        );
+        recover_field(
+            &mut fields,
+            "whileLocked",
+            &mut settings.while_locked,
+            |_| true,
+            &mut invalid,
+        );
+        recover_field(
+            &mut fields,
+            "idleLockMinutes",
+            &mut settings.idle_lock_minutes,
+            |n| *n <= 1440,
+            &mut invalid,
+        );
+        recover_field(
+            &mut fields,
+            "clipboardSeconds",
+            &mut settings.clipboard_seconds,
+            |n| Self::CLIPBOARD_RANGE.contains(n),
+            &mut invalid,
+        );
+        recover_field(
+            &mut fields,
+            "enabled",
+            &mut settings.enabled,
+            |_| true,
+            &mut invalid,
+        );
+        recover_field(
+            &mut fields,
+            "store",
+            &mut settings.store,
+            |p| p.as_deref().is_none_or(Path::is_absolute),
+            &mut invalid,
+        );
+        let mut unknown = false;
+        if let Some(shortcuts) = fields.remove("shortcuts") {
+            if let Value::Object(mut shortcuts) = shortcuts {
+                recover_field(
+                    &mut shortcuts,
+                    "pick",
+                    &mut settings.shortcuts.pick,
+                    |s| !s.trim().is_empty(),
+                    &mut invalid,
+                );
+                recover_field(
+                    &mut shortcuts,
+                    "repeat",
+                    &mut settings.shortcuts.repeat,
+                    |s| !s.trim().is_empty(),
+                    &mut invalid,
+                );
+                unknown = !shortcuts.is_empty();
+            } else {
+                invalid.push("shortcuts");
+            }
+        }
+        if settings
+            .shortcuts
+            .pick
+            .eq_ignore_ascii_case(&settings.shortcuts.repeat)
+        {
+            settings.shortcuts = Shortcuts::default();
+            invalid.push("shortcuts");
+        }
+        let mut notes = Vec::new();
+        if !invalid.is_empty() {
+            notes.push(format!("Using defaults for {}.", invalid.join(", ")));
+        }
+        if unknown || !fields.is_empty() {
+            notes.push("Unknown fields were ignored.".to_owned());
+        }
+        (settings, notes.join(" "))
     }
 
     /// The idle time after which the store locks, `None` for never.
@@ -123,17 +237,47 @@ impl Settings {
         self.store.clone().or_else(Store::path)
     }
 
-    /// Writes the settings through a temporary file and a rename, so a crash never leaves half a
-    /// file.
+    /// Saves the settings and syncs the file and directory before returning.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(directory) = path.parent() {
-            fs::create_dir_all(directory)?;
-        }
-        let temporary = path.with_extension("json.tmp");
         let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        fs::write(&temporary, json)?;
-        fs::rename(temporary, path)
+        write_atomic(path, &json)
     }
+}
+
+fn recover_field<T: DeserializeOwned>(
+    fields: &mut Map<String, Value>,
+    name: &'static str,
+    target: &mut T,
+    valid: impl FnOnce(&T) -> bool,
+    invalid: &mut Vec<&'static str>,
+) {
+    if let Some(value) = fields.remove(name) {
+        match serde_json::from_value(value) {
+            Ok(value) if valid(&value) => *target = value,
+            _ => invalid.push(name),
+        }
+    }
+}
+
+fn backup_settings(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let backup = path.with_extension("json.unreadable");
+    let backup = match fs::read(&backup) {
+        Ok(existing) if existing == bytes => return Ok(backup),
+        Ok(_) => {
+            let epoch = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(io::Error::other)?;
+            path.with_extension(format!(
+                "json.unreadable-{}-{}",
+                epoch.as_nanos(),
+                std::process::id()
+            ))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => backup,
+        Err(error) => return Err(error),
+    };
+    write_atomic(&backup, bytes)?;
+    Ok(backup)
 }
 
 #[cfg(test)]
@@ -148,9 +292,43 @@ mod tests {
     }
 
     #[test]
+    fn salvages_valid_settings_and_reports_bad_fields() {
+        let bytes = br#"{"whileLocked":"typo","idleLockMinutes":25,"store":"/backup/store.sshable","shortcuts":{"pick":"Super+K","repeat":17},"other":true}"#;
+        let (settings, notice) = Settings::recover(bytes);
+        assert_eq!(settings.while_locked, WhileLocked::CloseAll);
+        assert_eq!(settings.idle_lock_minutes, 25);
+        assert_eq!(settings.store, Some(PathBuf::from("/backup/store.sshable")));
+        assert_eq!(settings.shortcuts.pick, "Super+K");
+        assert_eq!(settings.shortcuts.repeat, Shortcuts::default().repeat);
+        assert!(notice.contains("whileLocked"));
+        assert!(notice.contains("Unknown fields"));
+    }
+
+    #[test]
+    fn empty_settings_use_safe_defaults_and_keep_backup() {
+        let root = scratch("empty");
+        let path = root.join("settings.json");
+        fs::create_dir_all(&root).expect("created");
+        fs::write(&path, []).expect("written");
+        let (settings, notice) = Settings::load(&path).expect("recovered");
+        assert_eq!(settings.while_locked, WhileLocked::CloseAll);
+        assert_eq!(settings.idle_lock_minutes, 15);
+        assert!(notice.is_some_and(|message| message.contains("valid JSON object")));
+        settings.save(&path).expect("replaced");
+        assert!(Settings::load(&path).expect("loaded").1.is_none());
+        assert_eq!(
+            fs::read(path.with_extension("json.unreadable")).expect("backup"),
+            b""
+        );
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
     fn missing_file_gives_defaults() {
         let root = scratch("missing");
-        let settings = Settings::load(&root.join("settings.json")).expect("defaults");
+        let settings = Settings::load(&root.join("settings.json"))
+            .expect("defaults")
+            .0;
         assert_eq!(settings.control_path.pattern(), ControlPath::DEFAULT);
         assert_eq!(settings.while_locked, WhileLocked::KeepOpen);
         assert_eq!(settings.idle_lock(), Some(Duration::from_secs(15 * 60)));
@@ -185,7 +363,7 @@ mod tests {
             settings.store_path(),
             Some(PathBuf::from("/media/usb/store.sshable"))
         );
-        assert_eq!(Settings::load(&path).expect("loaded"), settings);
+        assert_eq!(Settings::load(&path).expect("loaded"), (settings, None));
         fs::remove_dir_all(root).expect("cleanup");
     }
 
@@ -195,7 +373,13 @@ mod tests {
         let path = root.join("settings.json");
         fs::create_dir_all(&root).expect("created");
         fs::write(&path, r#"{"store":"store.sshable"}"#).expect("written");
-        assert!(Settings::load(&path).is_err());
+        let (settings, notice) = Settings::load(&path).expect("recovered");
+        assert_eq!(settings.while_locked, WhileLocked::CloseAll);
+        assert!(notice.is_some());
+        assert_eq!(
+            fs::read(path.with_extension("json.unreadable")).expect("backup"),
+            fs::read(&path).expect("original"),
+        );
         fs::remove_dir_all(root).expect("cleanup");
     }
 
@@ -205,7 +389,13 @@ mod tests {
         let path = root.join("settings.json");
         fs::create_dir_all(&root).expect("created");
         fs::write(&path, r#"{"controlPath":"sockets/%C"}"#).expect("written");
-        assert!(Settings::load(&path).is_err());
+        let (settings, notice) = Settings::load(&path).expect("recovered");
+        assert_eq!(settings.while_locked, WhileLocked::CloseAll);
+        assert!(notice.is_some());
+        assert_eq!(
+            fs::read(path.with_extension("json.unreadable")).expect("backup"),
+            fs::read(&path).expect("original"),
+        );
         fs::remove_dir_all(root).expect("cleanup");
     }
 }
