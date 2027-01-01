@@ -131,17 +131,28 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y ./deb/*.deb xvfb xauth
 
-      # A clean start: the app runs until stopped (exit 124 from timeout) and logs no failure.
-      - name: Start the app
+      - name: Start the app and quit with SIGTERM
         run: |
-          export XDG_RUNTIME_DIR=/tmp/runtime
-          mkdir -m 0700 -p "$XDG_RUNTIME_DIR"
-          set +e
-          timeout 20 xvfb-run -a sshable > app.log 2>&1
-          code=$?
-          set -e
-          cat app.log
-          test "$code" -eq 124
+          export XDG_RUNTIME_DIR
+          XDG_RUNTIME_DIR=$(mktemp -d)
+          trap 'cat app.log; rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
+          timeout --kill-after=5s 30s xvfb-run -a bash -euc '
+            sshable > app.log 2>&1 &
+            pid=$!
+            trap "kill -KILL $pid 2>/dev/null || true" EXIT
+            broker="$XDG_RUNTIME_DIR/sshable/broker.sock"
+            for _ in {1..50}; do
+              [[ -S "$broker" ]] && break
+              kill -0 "$pid"
+              sleep 0.2
+            done
+            test -S "$broker"
+            sleep 2
+            kill -TERM "$pid"
+            wait "$pid"
+            trap - EXIT
+            test ! -e "$broker"
+          '
           ! grep -E "native\.(app|connections)\.failed|panicked" app.log
 
   build-macos:

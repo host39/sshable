@@ -69,7 +69,7 @@ enum Prompt {
 pub(crate) struct Broker {
     path: PathBuf,
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 struct Shared {
@@ -109,7 +109,7 @@ impl Broker {
         Ok(Self {
             path,
             shared,
-            thread: Some(thread),
+            thread: Mutex::new(Some(thread)),
         })
     }
 
@@ -120,6 +120,12 @@ impl Broker {
     /// Starts `command` and registers its secrets under its process id before any helper can ask.
     pub fn spawn(&self, command: &mut Command, session: Session) -> io::Result<Child> {
         let mut sessions = self.shared.sessions();
+        if self.shared.stop.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "SSH broker closed",
+            ));
+        }
         let child = command.spawn()?;
         sessions.insert(child.id(), session);
         Ok(child)
@@ -133,18 +139,28 @@ impl Broker {
             .map(|session| session.notes)
             .unwrap_or_default()
     }
-}
-
-impl Drop for Broker {
-    fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Release);
+    pub fn close(&self) {
+        if self.shared.stop.swap(true, Ordering::AcqRel) {
+            return;
+        }
         // Wakes the blocking accept so the thread sees the flag.
         drop(UnixStream::connect(&self.path));
-        if let Some(thread) = self.thread.take() {
+        let thread = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread {
             let _ = thread.join();
         }
         let _ = fs::remove_file(&self.path);
         self.shared.sessions().clear();
+    }
+}
+
+impl Drop for Broker {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 

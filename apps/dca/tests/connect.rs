@@ -238,12 +238,43 @@ fn assert_no_secret_in_processes(root: &Path) {
     }
 }
 
-/// Only sockets are left in the runtime and socket folders: no key or answer file.
+/// Runtime files consist of sockets and the private master journal.
 fn assert_no_secret_files(root: &Path) {
     for folder in ["run", "sockets"] {
         for entry in fs::read_dir(root.join(folder)).expect("folder") {
-            let kind = entry.expect("entry").file_type().expect("type");
-            assert!(!kind.is_file(), "a file in {folder}");
+            let entry = entry.expect("entry");
+            if entry.file_type().expect("type").is_file() {
+                #[cfg(target_os = "linux")]
+                if folder == "run" {
+                    use std::os::unix::fs::PermissionsExt;
+
+                    let name = entry.file_name();
+                    let bytes = fs::read(entry.path()).expect("journal contents");
+                    assert_eq!(
+                        entry
+                            .metadata()
+                            .expect("journal metadata")
+                            .permissions()
+                            .mode()
+                            & 0o777,
+                        0o600
+                    );
+                    if name == "masters.lock" {
+                        assert!(bytes.is_empty());
+                        continue;
+                    }
+                    assert!(name.to_string_lossy().starts_with("master-"));
+                    let journal: serde_json::Value =
+                        serde_json::from_slice(&bytes).expect("journal JSON");
+                    let object = journal.as_object().expect("journal object");
+                    assert_eq!(object.len(), 2);
+                    let socket = journal["socket"].as_str().expect("socket path");
+                    assert!(Path::new(socket).starts_with(root));
+                    assert!(journal["pid"].as_u64().is_some());
+                    continue;
+                }
+                panic!("unexpected regular file in {folder}");
+            }
         }
     }
 }
@@ -313,10 +344,14 @@ fn test_connection_signs_in_and_leaves_nothing() {
     connections
         .test(Login::new(&host, &[]).expect("login"))
         .expect("signed in");
-    let left: Vec<_> = fs::read_dir(scratch.0.join("run"))
+    let mut left: Vec<_> = fs::read_dir(scratch.0.join("run"))
         .expect("runtime")
         .map(|entry| entry.expect("entry").file_name())
         .collect();
+    left.sort();
+    #[cfg(target_os = "linux")]
+    assert_eq!(left, ["broker.sock", "masters.lock"]);
+    #[cfg(not(target_os = "linux"))]
     assert_eq!(left, ["broker.sock"]);
 }
 
@@ -473,6 +508,51 @@ fn kill(pid: u32) {
         .status()
         .expect("kill runs");
     assert!(status.success());
+}
+
+/// A separate process owns the connection so the test can simulate a crash before Drop.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "child of closes_a_master_on_restart_after_a_crash"]
+fn orphaned_master_fixture() {
+    let Some(root) = std::env::var_os("SSHABLE_TEST_ORPHAN_ROOT") else {
+        return;
+    };
+    let scratch = Scratch(PathBuf::from(root));
+    let mut host = host("sshable-pw");
+    host.password = Some(PASSWORD.to_owned());
+    let connections = scratch.connections(&[&host], &[]);
+    connections
+        .enable(&host.id, &scratch.control())
+        .expect("signed in");
+    loop {
+        std::thread::park();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn closes_a_master_on_restart_after_a_crash() {
+    let scratch = Scratch::new("orphan");
+    let control = scratch.control();
+    let user = "sshable-pw";
+    let mut child = Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", "orphaned_master_fixture", "--ignored"])
+        .env("SSHABLE_TEST_ORPHAN_ROOT", &scratch.0)
+        .spawn()
+        .expect("start fixture");
+    let started = until(Duration::from_secs(15), || {
+        master(&control, user, ADDRESS).is_some()
+    });
+    let old_pid = master(&control, user, ADDRESS);
+    child.kill().expect("kill fixture");
+    child.wait().expect("reap fixture");
+    assert!(started, "fixture never signed in");
+    assert_eq!(master(&control, user, ADDRESS), old_pid);
+
+    let _restarted = scratch.connections(&[], &[]);
+    assert_eq!(master(&control, user, ADDRESS), None);
 }
 
 /// The master is killed (as a crash or the OOM killer would), so its socket is left behind:
