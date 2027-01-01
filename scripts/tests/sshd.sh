@@ -28,7 +28,7 @@ totp="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 fixture="${root}/packages/native/tests/fixtures/ed25519-passphrase"
 token="${root}/packages/native/tests/fixtures/p256-token.pem"
 
-for user in sshable-pw sshable-retry sshable-banner sshable-totp sshable-key sshable-sk sshable-token; do
+for user in sshable-pw sshable-retry sshable-banner sshable-delay sshable-totp sshable-key sshable-sk sshable-token; do
   id "${user}" >/dev/null 2>&1 || useradd --create-home --shell /bin/sh "${user}"
   echo "${user}:${password}" | chpasswd
 done
@@ -84,8 +84,18 @@ rm -f "${copy}"
 # Before OpenSSH 9.8 sshd names its PAM service after the program, so a link gets a service of its
 # own; newer versions take PAMServiceName (below).
 ln -sf "$(command -v sshd || echo /usr/sbin/sshd)" /usr/local/sbin/sshable-sshd
+# Only the delayed fixture waits after the password module has run.
+rm -f /run/sshable-test-delay.started
+cat >/usr/local/sbin/sshable-test-delay <<'SCRIPT'
+#!/bin/sh
+cat /proc/sys/kernel/random/uuid >/run/sshable-test-delay.started
+sleep 3
+SCRIPT
+chmod 0755 /usr/local/sbin/sshable-test-delay
 cat >/etc/pam.d/sshable-sshd <<'PAM'
 auth required pam_unix.so
+auth [success=1 default=ignore] pam_succeed_if.so quiet user != sshable-delay
+auth required pam_exec.so quiet /usr/local/sbin/sshable-test-delay
 auth required pam_google_authenticator.so nullok
 account include common-account
 session include common-session

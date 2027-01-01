@@ -1309,6 +1309,70 @@ impl Board for Clip {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn locking_cancels_a_password_sign_in_while_the_server_waits() {
+    const DELAYED_USER: &str = "sshable-delay";
+    const STORE_PASSWORD: &str = "local fixture store password";
+    let scratch = Scratch::new("delayed-sign-in");
+    let control = scratch.control();
+    let settings = scratch.0.join("settings.json");
+    Settings {
+        control_path: control.clone(),
+        store: Some(scratch.0.join("store.sshable")),
+        ..Settings::default()
+    }
+    .save(&settings)
+    .expect("settings");
+    let app = App::new(
+        Paths {
+            settings,
+            seen: scratch.0.join("seen.json"),
+            runtime: scratch.0.join("run"),
+            helper: PathBuf::from(env!("CARGO_BIN_EXE_sshable")),
+        },
+        Cost::fixed(19 * 1024, 2),
+        Box::new(Clip::default()),
+        Box::new(Hid::default()),
+    )
+    .expect("app");
+    app.create(STORE_PASSWORD).expect("created");
+    let id = app
+        .add_host(HostForm {
+            name: "Delayed fixture".to_owned(),
+            address: ADDRESS.to_owned(),
+            port: PORT,
+            user: DELAYED_USER.to_owned(),
+            password: SecretChange::Set(PASSWORD.to_owned()),
+            totp: SecretChange::Keep,
+            key: None,
+            secrets: Vec::new(),
+            host_keys: host_keys().to_vec(),
+        })
+        .expect("added");
+
+    let marker = "/run/sshable-test-delay.started";
+    let before_marker = fs::read(marker).unwrap_or_default();
+    std::thread::scope(|scope| {
+        let enabling = scope.spawn(|| app.enable(&id));
+        let waiting = until(Duration::from_secs(15), || {
+            fs::read(marker).is_ok_and(|value| !value.is_empty() && value != before_marker)
+        });
+        app.lock();
+        assert!(waiting, "server did not reach the delay");
+        enabling
+            .join()
+            .expect("no panic")
+            .expect("enabled host stays on");
+    });
+    assert_eq!(master(&control, DELAYED_USER, ADDRESS), None);
+    app.unlock(STORE_PASSWORD, false).expect("unlocked");
+    assert!(until(Duration::from_secs(15), || {
+        master(&control, DELAYED_USER, ADDRESS).is_some()
+    }));
+}
+
 /// Quick secrets through the whole app (#26): the picker lists the connected host's secrets, a
 /// pick copies one, repeat copies it again, and turning the host off or locking ends that.
 #[test]
