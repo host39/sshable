@@ -11,6 +11,7 @@ SSHable: a small local app for Linux and macOS that stores homelab SSH credentia
 | Layers and dependencies | [Package map](docs/dev.md#layout), [shared template parts](docs/dev.md#shared-template) and [boundary checks](boundaries.config.mjs) |
 | Connections and store | [Connection engine](docs/adr/001-connection-engine.md), [encrypted store](docs/adr/002-encrypted-store.md), [security key client](docs/adr/003-security-key-client.md) and [macOS](docs/adr/004-macos.md) |
 | Desktop and web | [Linux app](apps/dca/README.md), [macOS app](apps/dmg/README.md), [shared Rust](packages/native/README.md) and [window](docs/window.md) |
+| Security | [SSHable security review](.claude/skills/sshable-security-review/SKILL.md) for connections, the store, locking and packaging, and the [reporting policy](SECURITY.md) |
 | Logs and errors | [Structured logging](.claude/rules/structured-logging.md) |
 | Web and assets | [Page titles](.claude/rules/document-titles.md), [shared styles](.claude/rules/shared-css-styles.md), [illustrations](.claude/skills/undraw-illustrations/SKILL.md) and [brand assets](.claude/skills/brand-kit/SKILL.md) |
 | Maintenance | [Version files](.claude/skills/version-bump/SKILL.md) and [dependency updates](docs/dependency-updates.md) |
