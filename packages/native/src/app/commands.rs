@@ -7,6 +7,7 @@ use tauri::ipc::Invoke;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
+use crate::app::authorization::CredentialChange;
 use crate::app::{
     App, Failure, FoundKey, HostForm, KeyForm, KeyView, PickerView, Repeat, RotationView, ScanView,
     SettingsForm, StartupProblem, Status,
@@ -28,6 +29,7 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         export_store,
         unlock_with_key,
         add_security_key,
+        authorize_store_change,
         remove_security_key,
         cancel_request,
         change_password,
@@ -192,6 +194,19 @@ async fn resume(
         tauri::async_runtime::spawn_blocking(move || handle.state::<App>().reconnect(&id));
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn authorize_store_change(
+    handle: AppHandle,
+    change: CredentialChange,
+    pin: Option<String>,
+) -> Result<(), Failure> {
+    let pin = pin.map(zeroize::Zeroizing::new);
+    run(handle, move |app| {
+        app.authorize_store_change(change, pin.as_ref().map(|value| value.as_str()))
+    })
+    .await
 }
 
 #[tauri::command]
