@@ -39,10 +39,11 @@ use rsauth::vault::{
     Changes, Header, KdfParams, Keys, OsRandom, Random, RecoveryKey, Secret, Slot, SlotKind,
     encoding, new_id, unlock,
 };
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::folders;
-use crate::store::file::{FORMAT, Lock, StoreFile, sibling};
+use crate::store::file::{FORMAT, Lock, StoreFile, sibling, write_atomic_checked};
 use crate::store::pin::Pins;
 use crate::store::rotate::Rotation;
 
@@ -68,6 +69,7 @@ pub struct Store {
     seen: Seen,
     cost: Cost,
     file: StoreFile,
+    revision: [u8; 32],
     open: Option<Box<Open>>,
     _lock: Lock,
 }
@@ -133,12 +135,14 @@ impl Store {
             store,
             vault,
         };
-        write_store(path, &encode(&file)?, false)?;
+        let bytes = encode(&file)?;
+        write_store(path, &bytes, false, None)?;
         let store = Self {
             path: path.to_owned(),
             seen,
             cost,
             file,
+            revision: Sha256::digest(&bytes).into(),
             open: Some(Open::new(keys, body)),
             _lock: lock,
         };
@@ -150,15 +154,53 @@ impl Store {
     /// Opens the store at `path`, locked. Refuses another format before reading further.
     pub fn open(path: &Path, seen: Seen, cost: Cost) -> Result<Self, StoreError> {
         let lock = Lock::take(path)?;
-        let file = StoreFile::parse(&fs::read(path)?)?;
+        let bytes = fs::read(path)?;
+        let file = StoreFile::parse(&bytes)?;
         Ok(Self {
             path: path.to_owned(),
             seen,
             cost,
             file,
+            revision: Sha256::digest(&bytes).into(),
             open: None,
             _lock: lock,
         })
+    }
+
+    /// Refreshes a locked store from disk, leaving an unlocked copy available for export.
+    pub(crate) fn refresh_for_unlock(&mut self) -> Result<bool, StoreError> {
+        let bytes = fs::read(&self.path)?;
+        let revision = Sha256::digest(&bytes).into();
+        if self.revision != revision {
+            if !self.is_locked() {
+                return Err(StoreError::Changed);
+            }
+            self.file = StoreFile::parse(&bytes)?;
+            self.revision = revision;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn check_revision(&self) -> Result<(), StoreError> {
+        read_expected(&self.path, Some(self.revision))?;
+        Ok(())
+    }
+
+    /// Reopens the same path without trying to take its lock a second time.
+    pub(crate) fn reopen(&mut self, path: &Path) -> Result<bool, StoreError> {
+        let same = path == self.path
+            || fs::canonicalize(&self.path)
+                .is_ok_and(|current| fs::canonicalize(path).is_ok_and(|other| other == current));
+        if !same {
+            return Ok(false);
+        }
+        let bytes = fs::read(path)?;
+        let file = StoreFile::parse(&bytes)?;
+        self.lock();
+        self.file = file;
+        self.revision = Sha256::digest(&bytes).into();
+        Ok(true)
     }
 
     pub fn is_locked(&self) -> bool {
@@ -169,6 +211,11 @@ impl Store {
     /// higher epoch is refused ([`StoreError::Rollback`]) until [`Store::forget_seen`]. On a
     /// machine that unlocks in under half a second the password slot gets more passes.
     pub fn unlock(&mut self, password: &str) -> Result<(), StoreError> {
+        self.refresh_for_unlock()?;
+        self.unlock_loaded(password)
+    }
+
+    pub(crate) fn unlock_loaded(&mut self, password: &str) -> Result<(), StoreError> {
         let slot = self.password()?.clone();
         let seen = self.seen.get(&self.file.store)?;
         let started = Instant::now();
@@ -193,8 +240,10 @@ impl Store {
     /// Opens the body with `keys`, which a hardware key unwrapped from this store's
     /// [`Store::vault`] (#15).
     pub(crate) fn unlock_with(&mut self, keys: Keys) -> Result<(), StoreError> {
+        self.check_revision()?;
         let body = open_body(&keys, &self.file)?;
         self.seen.record(&self.file.store, self.file.vault.epoch)?;
+        self.check_revision()?;
         self.open = Some(Open::new(keys, body));
         tracing::info!(epoch = self.file.vault.epoch, "native.store.unlocked");
         Ok(())
@@ -400,6 +449,11 @@ impl Store {
     /// Opens the store with its recovery key and gives it the password `new`, in place of the
     /// forgotten one.
     pub fn recover(&mut self, key: &str, new: &str) -> Result<(), StoreError> {
+        self.refresh_for_unlock()?;
+        self.recover_loaded(key, new)
+    }
+
+    pub(crate) fn recover_loaded(&mut self, key: &str, new: &str) -> Result<(), StoreError> {
         let key = RecoveryKey::parse(key)?;
         let slot = self.recovery().ok_or(StoreError::NotFound)?;
         let seen = self.seen.get(&self.file.store)?;
@@ -416,15 +470,21 @@ impl Store {
         // A password that is too short is refused before the store opens.
         let params = self.cost.params(&mut OsRandom);
         let slot = password_slot(&keys, &self.cost, &id, new, params)?;
+        let was_locked = self.is_locked();
         self.unlock_with(keys)?;
-        self.commit(
+        if let Err(error) = self.commit(
             |changes| match old {
                 Some(_) => changes.replace(slot),
                 None => changes.insert(slot),
             },
             None,
             true,
-        )?;
+        ) {
+            if was_locked {
+                self.lock();
+            }
+            return Err(error);
+        }
         tracing::info!(epoch = self.file.vault.epoch, "native.store.recovered");
         Ok(())
     }
@@ -619,8 +679,10 @@ impl Store {
             vault,
             body: sealed,
         };
-        write_store(&self.path, &encode(&file)?, slots)?;
+        let bytes = encode(&file)?;
+        write_store(&self.path, &bytes, slots, Some(self.revision))?;
         self.file = file;
+        self.revision = Sha256::digest(&bytes).into();
         if let Some(body) = body {
             open.body = body;
             open.pin();
@@ -724,18 +786,47 @@ fn encode(file: &StoreFile) -> io::Result<Vec<u8>> {
 
 /// Saves the store and keeps `store.sshable.previous`: the file being replaced, or the new file
 /// itself when `slots` changed, so a removed way in never survives there.
-fn write_store(path: &Path, bytes: &[u8], slots: bool) -> io::Result<()> {
-    let previous = sibling(path, ".previous");
-    if slots {
-        write_atomic(&previous, bytes)?;
+fn write_store(
+    path: &Path,
+    bytes: &[u8],
+    slots: bool,
+    expected: Option<[u8; 32]>,
+) -> Result<(), StoreError> {
+    let current = read_expected(path, expected)?;
+    let previous = if slots {
+        Some(bytes)
     } else {
-        match fs::read(path) {
-            Ok(current) => write_atomic(&previous, &current)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+        current.as_deref()
+    };
+    install_store(path, bytes, previous, expected)
+}
+
+fn install_store(
+    path: &Path,
+    bytes: &[u8],
+    previous: Option<&[u8]>,
+    expected: Option<[u8; 32]>,
+) -> Result<(), StoreError> {
+    write_atomic_checked(path, bytes, || {
+        let check = || read_expected(path, expected).map(|_| ());
+        if let Some(previous) = previous {
+            write_atomic_checked(&sibling(path, ".previous"), previous, check)
+        } else {
+            check()
         }
+    })
+}
+
+fn read_expected(path: &Path, expected: Option<[u8; 32]>) -> Result<Option<Vec<u8>>, StoreError> {
+    match (expected, fs::read(path)) {
+        (Some(expected), Ok(bytes)) if Sha256::digest(&bytes)[..] == expected => Ok(Some(bytes)),
+        (None, Ok(_)) => Err(StoreError::Exists(path.to_owned())),
+        (Some(_), Ok(_)) => Err(StoreError::Changed),
+        (expected, Err(error)) if error.kind() == io::ErrorKind::NotFound => {
+            expected.map_or(Ok(None), |_| Err(StoreError::Changed))
+        }
+        (_, Err(error)) => Err(error.into()),
     }
-    write_atomic(path, bytes)
 }
 
 #[cfg(test)]

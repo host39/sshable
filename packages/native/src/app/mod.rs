@@ -247,18 +247,20 @@ impl App {
     pub fn unlock(&self, password: &str, anyway: bool) -> Result<(), Failure> {
         let mut store = self.store();
         let opened = store.as_mut().ok_or(StoreError::Locked)?;
+        self.refresh_for_unlock(opened)?;
         if anyway {
             opened.forget_seen()?;
         }
-        Ok(opened.unlock(password)?)
+        Ok(opened.unlock_loaded(password)?)
     }
 
     /// Unlocks with a connected security key (#15), like [`App::unlock`]. Blocks until the person
     /// touched it; the store stays free meanwhile, so the window and the lock triggers go on.
     pub fn unlock_with_key(&self, pin: Option<&str>, anyway: bool) -> Result<(), Failure> {
         let (_, header, seen) = {
-            let store = self.store();
-            let opened = store.as_ref().ok_or(StoreError::Locked)?;
+            let mut store = self.store();
+            let opened = store.as_mut().ok_or(StoreError::Locked)?;
+            self.refresh_for_unlock(opened)?;
             if anyway {
                 opened.forget_seen()?;
             }
@@ -409,14 +411,25 @@ impl App {
     /// Opens another store file (#20) and remembers it. Every host of the current store is
     /// turned off first, since the ids belong to that store.
     pub fn open(&self, path: &Path) -> Result<(), Failure> {
-        let opened = Store::open(path, Seen::new(&self.seen), self.cost)?;
+        let mut store = self.store();
+        let reopened = match store.as_mut() {
+            Some(opened) => opened.reopen(path)?,
+            None => false,
+        };
+        let replacement = if reopened {
+            None
+        } else {
+            Some(Store::open(path, Seen::new(&self.seen), self.cost)?)
+        };
         self.cancel_request();
         let enabled = std::mem::take(&mut self.settings_mut().enabled);
         for id in &enabled {
             self.connections.disable(id);
         }
         // The old store's lock is released before the new path is saved.
-        *self.store() = Some(opened);
+        if let Some(replacement) = replacement {
+            *store = Some(replacement);
+        }
         self.update(|settings| settings.store = Some(path.to_owned()))?;
         *guard(&self.problem) = None;
         guard(&self.failures).clear();
@@ -465,10 +478,11 @@ impl App {
     pub fn recover(&self, key: &str, new: &str, anyway: bool) -> Result<(), Failure> {
         let mut store = self.store();
         let opened = store.as_mut().ok_or(StoreError::Locked)?;
+        self.refresh_for_unlock(opened)?;
         if anyway {
             opened.forget_seen()?;
         }
-        Ok(opened.recover(key, new)?)
+        Ok(opened.recover_loaded(key, new)?)
     }
 
     pub fn add_host(&self, form: HostForm) -> Result<String, Failure> {
@@ -760,6 +774,18 @@ impl App {
                 Err(Failure::message(message))
             }
         }
+    }
+
+    fn refresh_for_unlock(&self, opened: &mut Store) -> Result<(), Failure> {
+        if opened.refresh_for_unlock()? {
+            self.cancel_request();
+            let mut settings = self.settings_mut();
+            for id in settings.enabled.drain(..) {
+                self.connections.disable(&id);
+            }
+            settings.save(&self.settings_path)?;
+        }
+        Ok(())
     }
 
     fn store(&self) -> MutexGuard<'_, Option<Store>> {

@@ -9,6 +9,8 @@ use rsauth::vault::prf::{Asserted, Target};
 use rsauth::vault::{Keys, OsRandom, RecoveryKey, Secret, Slot, SlotKind, new_id};
 use zeroize::Zeroizing;
 
+use sha2::{Digest, Sha256};
+
 use crate::store::file::{FORMAT, StoreFile};
 use crate::store::{
     Open, RECOVERY_LABEL, Store, StoreError, encode, password_slot, seal, write_store,
@@ -154,8 +156,10 @@ impl Store {
             body: seal(&keys, &self.file.store, &vault, &open.body)?,
             vault,
         };
-        write_store(&self.path, &encode(&file)?, true)?;
+        let bytes = encode(&file)?;
+        write_store(&self.path, &bytes, true, Some(self.revision))?;
         self.file = file;
+        self.revision = Sha256::digest(&bytes).into();
         // The old pages are unlocked before the new ones are locked, as in `Open::pin`.
         if let Some(mut old) = self.open.take() {
             let body = std::mem::take(&mut old.body);

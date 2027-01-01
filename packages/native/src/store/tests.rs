@@ -706,3 +706,99 @@ fn a_saved_change_counts_when_its_epoch_cannot_be_recorded() {
         .recover(&fresh, OTHER)
         .expect("the key that was shown");
 }
+
+#[test]
+fn reads_a_replacement_before_unlocking() {
+    let local = Scratch::new("replace-locked");
+    let elsewhere = Scratch::new("replace-locked-elsewhere");
+    let mut store = local.create();
+    store.export(&elsewhere.store()).expect("exported");
+    let mut replacement = elsewhere.open();
+    replacement.unlock(PASSWORD).expect("copy unlocked");
+    replacement.save(homelab()).expect("host added");
+    replacement
+        .change_password(PASSWORD, OTHER)
+        .expect("password changed");
+
+    store.lock();
+    replacement.export(&local.store()).expect("file replaced");
+    assert!(matches!(
+        store.unlock(PASSWORD),
+        Err(StoreError::WrongPassword)
+    ));
+    store.unlock(OTHER).expect("replacement unlocked");
+    assert_eq!(store.body().expect("open").hosts[0].name, "nas-garage");
+}
+
+#[test]
+fn refuses_to_save_over_a_replaced_store_and_preserves_both_versions() {
+    let local = Scratch::new("replace-open");
+    let elsewhere = Scratch::new("replace-open-elsewhere");
+    let mut store = local.create();
+    store.save(Body::default()).expect("saved");
+    let previous = sibling(&local.store(), ".previous");
+    let previous_bytes = fs::read(&previous).expect("previous copy");
+    let open_bytes = fs::read(local.store()).expect("open version");
+
+    store.export(&elsewhere.store()).expect("exported");
+    let mut replacement = elsewhere.open();
+    replacement.unlock(PASSWORD).expect("copy unlocked");
+    replacement.save(homelab()).expect("host added");
+    replacement.export(&local.store()).expect("file replaced");
+    let replacement_bytes = fs::read(local.store()).expect("replacement");
+
+    assert!(matches!(
+        store.save(Body::default()),
+        Err(StoreError::Changed)
+    ));
+    assert!(matches!(
+        store.change_password(PASSWORD, OTHER),
+        Err(StoreError::Changed)
+    ));
+    assert_eq!(
+        fs::read(local.store()).expect("replacement kept"),
+        replacement_bytes
+    );
+    assert_eq!(
+        fs::read(previous).expect("previous copy kept"),
+        previous_bytes
+    );
+
+    let exported = local.0.join("open-version.sshable");
+    store.export(&exported).expect("open version exported");
+    assert_eq!(fs::read(exported).expect("exported bytes"), open_bytes);
+    assert!(store.reopen(&local.store()).expect("same file reopened"));
+    store.unlock(PASSWORD).expect("replacement unlocked");
+    assert_eq!(store.body().expect("open").hosts[0].name, "nas-garage");
+}
+
+#[test]
+fn keeps_the_previous_copy_when_a_replacement_is_detected_during_save() {
+    let scratch = Scratch::new("replace-after-check");
+    let mut store = scratch.create();
+    store.save(Body::default()).expect("saved");
+    let previous = sibling(&scratch.store(), ".previous");
+    let previous_bytes = fs::read(&previous).expect("previous copy");
+    let original = read_expected(&scratch.store(), Some(store.revision))
+        .expect("first revision check")
+        .expect("original exists");
+
+    fs::write(scratch.store(), b"replacement from outside").expect("replaced before commit");
+    assert!(matches!(
+        install_store(
+            &scratch.store(),
+            &original,
+            Some(&original),
+            Some(store.revision)
+        ),
+        Err(StoreError::Changed)
+    ));
+    assert_eq!(
+        fs::read(scratch.store()).expect("replacement kept"),
+        b"replacement from outside"
+    );
+    assert_eq!(
+        fs::read(previous).expect("previous copy kept"),
+        previous_bytes
+    );
+}
