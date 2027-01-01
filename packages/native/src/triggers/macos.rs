@@ -20,6 +20,7 @@ const SLEEP_WAIT: Duration = Duration::from_secs(10);
 pub fn watch_locks(
     timeout: impl Fn() -> Option<Duration> + Send + 'static,
     lock: impl Fn(Trigger) + Send + Sync + Clone + 'static,
+    _monitor: std::sync::Arc<crate::triggers::LockMonitor>,
 ) {
     let sleeping = lock.clone();
     sshable_macos::on_sleep(move || {

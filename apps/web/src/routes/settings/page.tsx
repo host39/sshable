@@ -1,5 +1,12 @@
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { api, failureText, type SettingsView, type WhileLocked } from "@web/api";
+import {
+  api,
+  failureText,
+  type SettingsView,
+  type Status,
+  type TriggerAvailability,
+  type WhileLocked,
+} from "@web/api";
 import Button from "@web/components/Button/Button";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { KeyRequest } from "@web/components/Store/KeyRequest";
@@ -39,7 +46,9 @@ const SettingsPage: FC = () => {
           Done
         </Link>
       </header>
-      {form && <Preferences initial={form} onSaved={setForm} />}
+      {form && (
+        <Preferences initial={form} onSaved={setForm} triggers={status?.lockTriggers ?? null} />
+      )}
       <StartAtLogin enabled={login} onChange={setLogin} />
       <Link
         to={path.keys}
@@ -70,10 +79,21 @@ const Panel: FC<{ title: string; children: ReactNode }> = ({ title, children }) 
   </div>
 );
 
-type PreferencesProps = { initial: SettingsView; onSaved: (view: SettingsView) => void };
+type PreferencesProps = {
+  initial: SettingsView;
+  onSaved: (view: SettingsView) => void;
+  triggers: Status["lockTriggers"];
+};
+
+const triggerLabels: Record<TriggerAvailability, string> = {
+  checking: "Checking…",
+  unavailable: "Unavailable",
+  desktopDependent: "Depends on your desktop",
+  available: "Available",
+};
 
 /** Connections and quick secrets: two panels, each Save sends both. */
-const Preferences: FC<PreferencesProps> = ({ initial, onSaved }) => {
+const Preferences: FC<PreferencesProps> = ({ initial, onSaved, triggers }) => {
   const [controlPath, setControlPath] = useState(initial.controlPath);
   const [whileLocked, setWhileLocked] = useState<WhileLocked>(initial.whileLocked);
   const [idle, setIdle] = useState(String(initial.idleLockMinutes));
@@ -142,6 +162,16 @@ const Preferences: FC<PreferencesProps> = ({ initial, onSaved }) => {
             />
             <span className="hint font-normal">0 never locks on idle.</span>
           </label>
+          {triggers && (
+            <dl className="hint grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+              <dt>Sleep</dt>
+              <dd>{triggerLabels[triggers.sleep]}</dd>
+              <dt>Screen lock</dt>
+              <dd>{triggerLabels[triggers.screenLock]}</dd>
+              <dt>Idle</dt>
+              <dd>{triggerLabels[triggers.idle]}</dd>
+            </dl>
+          )}
           <Message note={note("connections")} />
           <Button type="submit" className="self-start">
             Save

@@ -120,7 +120,19 @@ async fn run<T: Send + 'static>(
 
 #[tauri::command]
 async fn status(handle: AppHandle) -> Result<Status, Failure> {
-    run(handle, |app| Ok(app.status())).await
+    #[cfg(target_os = "linux")]
+    let lock_triggers = handle
+        .try_state::<std::sync::Arc<crate::triggers::LockMonitor>>()
+        .map(|monitor| monitor.availability());
+    #[cfg(not(target_os = "linux"))]
+    let lock_triggers = None;
+    run(handle, move |app| {
+        Ok(Status {
+            lock_triggers,
+            ..app.status()
+        })
+    })
+    .await
 }
 
 #[tauri::command]
