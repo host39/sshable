@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Barrier, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sshable_native::{
@@ -647,6 +647,110 @@ fn waits_for_the_unlock_after_a_drop() {
         terminal(&control, &host.user).as_deref(),
         Some("sshable-pw")
     );
+}
+
+/// An initial attempt cancelled by a lock must leave the host enabled for the next unlock.
+#[test]
+fn suspend_discards_an_error_from_a_cancelled_sign_in() {
+    let scratch = Scratch::new("suspend-error");
+    let control = scratch.control();
+    let sign_in = Arc::new(Barrier::new(2));
+    let finish = Arc::new(Barrier::new(2));
+    let entered = Arc::clone(&sign_in);
+    let proceed = Arc::clone(&finish);
+    let connections = Connections::new(
+        &scratch.0.join("run"),
+        PathBuf::from(env!("CARGO_BIN_EXE_sshable")),
+        Arc::new(SecurityKeys::new(Box::new(SoftwareKeys::default()))),
+        move |_| {
+            entered.wait();
+            proceed.wait();
+            Err(ConnectError::WrongPassword)
+        },
+    )
+    .expect("broker starts");
+    std::thread::scope(|scope| {
+        let enabling = scope.spawn(|| connections.enable("host", &control));
+        sign_in.wait();
+        connections.suspend("host");
+        finish.wait();
+        assert!(matches!(
+            enabling.join().expect("no panic"),
+            Err(ConnectError::Cancelled)
+        ));
+    });
+    assert_eq!(connections.state("host"), Some(State::Locked));
+}
+
+/// A failed automatic sign-in cannot resend a stale secret indefinitely.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn bounds_automatic_retries_after_sending_a_password() {
+    use std::sync::atomic::AtomicUsize;
+
+    let scratch = Scratch::new("retry-budget");
+    let control = scratch.control();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&attempts);
+    let edited = host("sshable-retry");
+    let mut sibling = host("sshable-pw");
+    sibling.password = Some(PASSWORD.to_owned());
+    let connections = Connections::new(
+        &scratch.0.join("run"),
+        PathBuf::from(env!("CARGO_BIN_EXE_sshable")),
+        Arc::new(SecurityKeys::new(Box::new(SoftwareKeys::default()))),
+        move |id| {
+            if id == sibling.id {
+                return Login::new(&sibling, &[]);
+            }
+            let mut host = edited.clone();
+            let password = if count.fetch_add(1, Ordering::AcqRel) == 0 {
+                PASSWORD
+            } else {
+                "an outdated test password"
+            };
+            host.password = Some(password.to_owned());
+            Login::new(&host, &[])
+        },
+    )
+    .expect("broker starts");
+    connections
+        .enable("sshable-retry", &control)
+        .expect("signed in");
+    connections
+        .enable("sshable-pw", &control)
+        .expect("sibling signed in");
+    kill(master(&control, "sshable-retry", ADDRESS).expect("master runs"));
+
+    assert!(
+        until(Duration::from_secs(30), || matches!(
+            connections.state("sshable-retry"),
+            Some(State::Failed {
+                retrying: false,
+                ..
+            })
+        )),
+        "{:?}",
+        connections.state("sshable-retry")
+    );
+    assert!((2..=3).contains(&attempts.load(Ordering::Acquire)));
+
+    let stopped_at = attempts.load(Ordering::Acquire);
+    connections.suspend("sshable-retry");
+    connections.check();
+    connections.check_host("sshable-pw");
+    connections.check();
+    assert!(!until(Duration::from_secs(3), || attempts
+        .load(Ordering::Acquire)
+        > stopped_at));
+    assert!(matches!(
+        connections.state("sshable-retry"),
+        Some(State::Failed {
+            retrying: false,
+            ..
+        })
+    ));
 }
 
 /// A store made on one machine and exported opens on another (its own data, state and runtime

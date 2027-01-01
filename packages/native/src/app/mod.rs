@@ -401,7 +401,7 @@ impl App {
         let settings = self.settings();
         if settings.while_locked == WhileLocked::CloseAll {
             for id in &settings.enabled {
-                self.connections.disable(id);
+                self.connections.suspend(id);
             }
         }
     }
@@ -476,12 +476,12 @@ impl App {
         Ok(self.unlocked()?.add_host(&input)?)
     }
 
-    /// Saves the edit, then checks the connections, so an enabled host signs in again with the
-    /// new secrets when it needs to.
+    /// Saves the edit and re-arms this host when its sign-in details change.
     pub fn edit_host(&self, id: &str, form: HostForm) -> Result<(), Failure> {
         let input = form.input();
-        self.unlocked()?.edit_host(id, &input)?;
-        self.connections.check();
+        if self.unlocked()?.edit_host(id, &input)? {
+            self.connections.check_host(id);
+        }
         Ok(())
     }
 
@@ -518,9 +518,9 @@ impl App {
         Ok(())
     }
 
-    /// Retry: checks every connection and retries the waiting ones now (#18).
-    pub fn retry(&self) {
-        self.connections.check();
+    /// Retry only the connection selected in the host list.
+    pub fn retry(&self, id: &str) {
+        self.connections.check_host(id);
     }
 
     /// Test Connection: signs in once with the form as it is, saved or not, then closes.
@@ -731,8 +731,9 @@ impl App {
     /// The enabled hosts that are not running, to turn back on after an unlock with
     /// [`App::reconnect`] (each may take a while), after checking the running ones.
     pub fn waiting(&self) -> Vec<String> {
-        self.connections.check();
-        self.settings()
+        let settings = self.settings();
+        self.connections.resume(&settings.control_path);
+        settings
             .enabled
             .into_iter()
             .filter(|id| self.connections.state(id).is_none())

@@ -143,6 +143,8 @@ struct Entry {
     phase: Phase,
     /// Failed sign-ins since the last connection.
     failures: u32,
+    sent_secret_on_failure: bool,
+    check_requested: bool,
     reason: Option<String>,
     /// When the last sign-in succeeded, so a reconnect never offers the same TOTP code twice.
     signed_in: Option<SystemTime>,
@@ -160,7 +162,7 @@ enum Phase {
     Waiting(Instant),
     /// The store is locked; waits for [`Connections::check`].
     Locked,
-    /// The server refused the sign-in; waits for [`Connections::check`].
+    /// The server refused the sign-in; waits for [`Connections::check_host`].
     Stopped,
 }
 
@@ -205,6 +207,8 @@ pub enum ConnectError {
     WrongCode,
     /// The server refused the credentials.
     Denied,
+    /// The sign-in ended after askpass had returned a secret.
+    EndedAfterSecret,
     /// The server asked something SSHable does not answer, or a secret the host does not have.
     Prompt(String),
     /// The host could not be reached; the text is `ssh`'s.
@@ -359,6 +363,8 @@ impl Connections {
                     cancel: Arc::clone(&cancel),
                     phase: Phase::Starting,
                     failures: 0,
+                    sent_secret_on_failure: false,
+                    check_requested: false,
                     reason: None,
                     signed_in: None,
                 },
@@ -382,13 +388,12 @@ impl Connections {
                 stop(master);
                 Err(ConnectError::Cancelled)
             }
-            (Err(error), entry) => {
-                if entry.is_some() {
-                    hosts.remove(id);
-                }
+            (Err(error), Some(_)) => {
+                hosts.remove(id);
                 tracing::warn!(host_id = %id, reason = error.code(), "native.connection.failed");
                 Err(error)
             }
+            (Err(_), None) => Err(ConnectError::Cancelled),
         }
     }
 
@@ -424,11 +429,63 @@ impl Connections {
         self.shared.asks.cancel();
     }
 
-    /// Checks every connection now and retries every waiting one without delay, as after a wake
-    /// from sleep. Call it after unlocking the store, after editing a host, and for Retry.
+    /// Probes live hosts and wakes pending hosts after unlock. Refused hosts stay stopped.
     pub fn check(&self) {
         self.shared.checked.store(true, Ordering::Release);
         self.shared.signal.notify_all();
+    }
+
+    /// Restores paused hosts using the control path currently in Settings.
+    pub fn resume(&self, control: &ControlPath) {
+        for entry in self.shared.hosts().values_mut() {
+            if matches!(entry.phase, Phase::Locked) {
+                entry.control = control.clone();
+            }
+        }
+        self.check();
+    }
+
+    /// An explicit retry or a sign-in edit may rearm only the named host.
+    pub fn check_host(&self, id: &str) {
+        if let Some(entry) = self.shared.hosts().get_mut(id) {
+            entry.check_requested = true;
+        }
+        self.shared.signal.notify_all();
+    }
+
+    /// Closes this connection on lock, preserving its retry history for the next unlock.
+    pub fn suspend(&self, id: &str) {
+        let master = {
+            let mut hosts = self.shared.hosts();
+            let Some(entry) = hosts.get_mut(id) else {
+                return;
+            };
+            entry.check_requested = false;
+            if matches!(entry.phase, Phase::Stopped) {
+                return;
+            }
+            entry.cancel.store(true, Ordering::Release);
+            entry.cancel = Arc::new(AtomicBool::new(false));
+            let phase = if matches!(entry.phase, Phase::Starting | Phase::Busy) {
+                if entry.sent_secret_on_failure {
+                    entry.reason = Some(ConnectError::EndedAfterSecret.to_string());
+                    Phase::Stopped
+                } else {
+                    // An interrupted sign-in might already have sent its secret.
+                    entry.sent_secret_on_failure = true;
+                    Phase::Locked
+                }
+            } else {
+                Phase::Locked
+            };
+            match std::mem::replace(&mut entry.phase, phase) {
+                Phase::Up(master) => Some(master),
+                _ => None,
+            }
+        };
+        if let Some(master) = master {
+            stop(master);
+        }
     }
 
     /// Test Connection: signs in once with `login` on a socket of its own, then closes it.
@@ -522,19 +579,22 @@ impl Shared {
                     Phase::Up(master) => !running(&mut master.child),
                     _ => false,
                 };
+                let requested = entry.check_requested;
                 let probe = match &entry.phase {
                     Phase::Up(_) if exited => {
                         tracing::warn!(host_id = %id, "native.connection.dropped");
                         false
                     }
-                    Phase::Up(_) if moved || checked => true,
-                    Phase::Waiting(due) if *due <= now || moved || checked => false,
-                    Phase::Locked if moved || checked => false,
-                    Phase::Stopped if checked => false,
+                    Phase::Up(_) if moved || checked || requested => true,
+                    Phase::Waiting(due) if *due <= now || moved || checked || requested => false,
+                    Phase::Locked if moved || checked || requested => false,
+                    Phase::Stopped if requested => false,
                     _ => continue,
                 };
-                if checked {
+                if requested {
+                    entry.check_requested = false;
                     entry.failures = 0;
+                    entry.sent_secret_on_failure = false;
                 }
                 let next = if probe { Phase::Probing } else { Phase::Busy };
                 let job = match std::mem::replace(&mut entry.phase, next) {
@@ -633,6 +693,7 @@ impl Shared {
             Ok(master) => {
                 entry.phase = Phase::Up(master);
                 entry.failures = 0;
+                entry.sent_secret_on_failure = false;
                 entry.reason = None;
                 entry.signed_in = Some(SystemTime::now());
                 tracing::info!(host_id = %id, "native.connection.reconnected");
@@ -644,19 +705,7 @@ impl Shared {
                     failures = entry.failures + 1,
                     "native.connection.reconnect-failed"
                 );
-                entry.phase = match &error {
-                    ConnectError::Locked => Phase::Locked,
-                    ConnectError::Cancelled => return,
-                    error if error.retry() => {
-                        entry.failures += 1;
-                        Phase::Waiting(Instant::now() + delay(entry.failures))
-                    }
-                    _ => {
-                        entry.failures += 1;
-                        Phase::Stopped
-                    }
-                };
-                entry.reason = Some(error.to_string());
+                entry.record_failure(&error);
             }
         }
     }
@@ -827,15 +876,47 @@ impl Shared {
                 error
             }));
         }
-        Err(match outcome {
+        let error = match outcome {
             Outcome::Timeout => ConnectError::Timeout,
             Outcome::Cancelled => ConnectError::Cancelled,
             _ => failure(&notes, &output),
-        })
+        };
+        if notes.sent_secret()
+            && (error.retry() || matches!(error, ConnectError::HostKeyChanged { .. }))
+        {
+            Err(ConnectError::EndedAfterSecret)
+        } else {
+            Err(error)
+        }
     }
 }
 
 impl Entry {
+    fn record_failure(&mut self, error: &ConnectError) {
+        match error {
+            ConnectError::Locked => self.phase = Phase::Locked,
+            ConnectError::Cancelled => return,
+            _ => {
+                self.failures += 1;
+                let used_last_attempt = self.sent_secret_on_failure;
+                if matches!(error, ConnectError::EndedAfterSecret) {
+                    self.sent_secret_on_failure = true;
+                }
+                if used_last_attempt && error.retry() {
+                    self.phase = Phase::Stopped;
+                    self.reason = Some(ConnectError::EndedAfterSecret.to_string());
+                    return;
+                }
+                self.phase = if error.retry() {
+                    Phase::Waiting(Instant::now() + delay(self.failures))
+                } else {
+                    Phase::Stopped
+                };
+            }
+        }
+        self.reason = Some(error.to_string());
+    }
+
     fn state(&self) -> State {
         let failed = self.failures >= FAILED;
         match &self.phase {
@@ -866,6 +947,7 @@ impl ConnectError {
             Self::WrongPassword => "wrong-password",
             Self::WrongCode => "wrong-code",
             Self::Denied => "denied",
+            Self::EndedAfterSecret => "ended-after-secret",
             Self::Prompt(_) => "prompt",
             Self::Unreachable(_) => "unreachable",
             Self::AlreadyOpen(_) => "already-open",
@@ -887,6 +969,7 @@ impl ConnectError {
         matches!(
             self,
             Self::Unreachable(_)
+                | Self::EndedAfterSecret
                 | Self::Timeout
                 | Self::AlreadyOpen(_)
                 | Self::Ssh(_)
@@ -917,6 +1000,9 @@ impl fmt::Display for ConnectError {
             ),
             Self::Denied => formatter.write_str(
                 "The server refused the sign-in. Check the user, password, TOTP secret and key.",
+            ),
+            Self::EndedAfterSecret => formatter.write_str(
+                "The sign-in ended after SSHable sent a password, code or PIN. Check the host and its credentials.",
             ),
             Self::Prompt(prompt) => write!(
                 formatter,
@@ -1183,6 +1269,29 @@ mod tests {
         assert!(!ConnectError::WrongPassword.retry());
         assert!(!ConnectError::HostKeyChanged { offered: None }.retry());
         assert!(!ConnectError::Locked.retry());
+    }
+
+    #[test]
+    fn caps_failures_after_sending_a_secret() {
+        let mut entry = Entry {
+            control: ControlPath::default(),
+            cancel: Arc::default(),
+            phase: Phase::Busy,
+            failures: 0,
+            sent_secret_on_failure: false,
+            check_requested: false,
+            reason: None,
+            signed_in: None,
+        };
+        entry.record_failure(&ConnectError::EndedAfterSecret);
+        assert!(matches!(entry.phase, Phase::Waiting(_)));
+        entry.record_failure(&ConnectError::Locked);
+        entry.record_failure(&ConnectError::Timeout);
+        assert!(matches!(entry.phase, Phase::Stopped));
+        assert_eq!(
+            entry.reason.as_deref(),
+            Some(ConnectError::EndedAfterSecret.to_string().as_str())
+        );
     }
 
     #[test]

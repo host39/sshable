@@ -4,6 +4,7 @@
 # Run as root on a disposable machine or CI runner: it adds users and a PAM service.
 #
 #   sshable-pw    password (keyboard-interactive)
+#   sshable-retry password with one authentication attempt per connection
 #   sshable-totp  password, then a TOTP code (pam_google_authenticator)
 #   sshable-key   the passphrase-protected test key in packages/native/tests/fixtures
 #   sshable-sk    the FIDO2 test keys in packages/native/tests/fixtures, one of them only with its PIN
@@ -27,7 +28,7 @@ totp="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 fixture="${root}/packages/native/tests/fixtures/ed25519-passphrase"
 token="${root}/packages/native/tests/fixtures/p256-token.pem"
 
-for user in sshable-pw sshable-totp sshable-key sshable-sk sshable-token; do
+for user in sshable-pw sshable-retry sshable-totp sshable-key sshable-sk sshable-token; do
   id "${user}" >/dev/null 2>&1 || useradd --create-home --shell /bin/sh "${user}"
   echo "${user}:${password}" | chpasswd
 done
@@ -104,6 +105,8 @@ PubkeyAuthentication yes
 AuthenticationMethods keyboard-interactive
 Match User sshable-key,sshable-sk,sshable-token
   AuthenticationMethods publickey
+Match User sshable-retry
+  MaxAuthTries 1
 CONFIG
 
 # OpenSSH 9.8 and newer refuse an address for a while after failed sign-ins, which the failure

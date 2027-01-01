@@ -425,9 +425,9 @@ async fn disable_host(handle: AppHandle, id: String) -> Result<(), Failure> {
 }
 
 #[tauri::command]
-async fn retry(handle: AppHandle) -> Result<(), Failure> {
-    run(handle, |app| {
-        app.retry();
+async fn retry(handle: AppHandle, id: String) -> Result<(), Failure> {
+    run(handle, move |app| {
+        app.retry(&id);
         Ok(())
     })
     .await
