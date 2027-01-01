@@ -127,7 +127,7 @@ One JSON document with unknown fields refused:
 - No homemade cryptography: SSHable uses RSAuth's audited-crate formats and its test vectors, and improvements to the vault reach SSHable.
 - The same hardware key and password open the store on any machine; nothing machine-specific is inside.
 - A copy of the file names no host, user or key, and its size reveals only a coarse class.
-- Crashes cannot break the store, and the previous copy covers a damaged file.
+- Atomic file replacement reduces the risk of a partial write. A valid previous copy can recover a damaged primary.
 
 ### Negative
 
