@@ -39,6 +39,7 @@ pub struct Status {
     /// Live desktop lock capabilities on Linux.
     pub lock_triggers: Option<crate::triggers::LockAvailability>,
     pub settings_problem: Option<String>,
+    pub seen_warning: Option<String>,
     pub startup_problem: Option<String>,
     /// Empty unless unlocked: names and addresses are encrypted too.
     pub hosts: Vec<HostView>,
@@ -120,6 +121,7 @@ impl Status {
             problem,
             lock_triggers: None,
             settings_problem: None,
+            seen_warning: None,
             startup_problem: None,
             hosts: Vec::new(),
             keys: Vec::new(),
@@ -134,6 +136,7 @@ impl Status {
     pub(crate) fn locked(path: Option<PathBuf>, store: &Store) -> Self {
         Self {
             store: StoreState::Locked,
+            seen_warning: store.seen_warning(),
             password: store.has_password(),
             recovery_key: store.has_recovery_key(),
             security_keys: store
@@ -568,7 +571,7 @@ impl std::fmt::Display for Failure {
 impl From<StoreError> for Failure {
     fn from(error: StoreError) -> Self {
         Self {
-            kind: if matches!(error, StoreError::Rollback) {
+            kind: if matches!(error, StoreError::Rollback | StoreError::SeenUnavailable) {
                 "rollback"
             } else {
                 "error"

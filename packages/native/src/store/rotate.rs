@@ -124,7 +124,7 @@ impl Store {
 
     /// Writes the store under the new key, over the previous copy too.
     fn finish_rotation(&mut self) -> Result<Option<Zeroizing<String>>, StoreError> {
-        let seen = self.seen.get(&self.file.store)?;
+        let seen = self.checked_epoch(false)?;
         let open = self.open.as_mut().ok_or(StoreError::Locked)?;
         let Rotation {
             keys,

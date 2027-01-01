@@ -74,8 +74,8 @@ export const UnlockStore: FC = () => {
       {rollback && (
         <div className="panel">
           <p className="hint">
-            Open Anyway only if you copied an older store here on purpose. Changes made since that
-            copy are not in it.
+            Open Anyway if you trust this copy. SSHable could not confirm that it contains your
+            latest changes.
           </p>
           {status?.password && (
             <Button variant="red" disabled={busy || password === ""} onClick={() => unlock(true)}>

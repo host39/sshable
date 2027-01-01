@@ -30,15 +30,17 @@ export function AppRouter() {
       />
     );
   }
-  const settingsNotice = status.settingsProblem && (
-    <p role="alert" className="panel text-sm wrap-anywhere">
-      {status.settingsProblem}
-    </p>
-  );
+  const notices = [status.settingsProblem, status.seenWarning]
+    .filter((notice) => Boolean(notice))
+    .map((notice) => (
+      <p key={notice} role="alert" className="panel text-sm wrap-anywhere">
+        {notice}
+      </p>
+    ));
   if (status.store === "missing") {
     return (
       <>
-        {settingsNotice}
+        {notices}
         <CreateStore problem={status.problem} />
       </>
     );
@@ -46,14 +48,14 @@ export function AppRouter() {
   if (status.store === "locked") {
     return (
       <>
-        {settingsNotice}
+        {notices}
         <UnlockStore />
       </>
     );
   }
   return (
     <div className="flex flex-col gap-3">
-      {settingsNotice}
+      {notices}
       {status.ask && <HostAsk key={status.ask.name} ask={status.ask} />}
       <Routes>
         <Route path={path.home} element={<HomePage />} />

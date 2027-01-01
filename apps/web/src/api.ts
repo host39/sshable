@@ -57,6 +57,7 @@ export type Status = {
     idle: TriggerAvailability;
   } | null;
   settingsProblem: string | null;
+  seenWarning: string | null;
   startupProblem: string | null;
   hosts: HostView[];
   keys: KeyView[];

@@ -578,6 +578,49 @@ fn the_recovery_key_opens_the_store_and_sets_a_new_password() {
 }
 
 #[test]
+fn unreadable_history_can_be_accepted_with_a_security_key_or_recovery_key() {
+    for with_key in [false, true] {
+        let scratch = Scratch::new(if with_key {
+            "seen-key"
+        } else {
+            "seen-recovery"
+        });
+        let app = scratch.app();
+        app.create(PASSWORD).expect("created");
+        let device = SoftwareKey::new(Some(PIN));
+        scratch.2.plug(&device);
+        app.add_security_key("Desk", Some(PASSWORD), Some(PIN))
+            .expect("enrolled");
+        let recovery = app.new_recovery_key(Some(PASSWORD)).expect("recovery key");
+        drop(app);
+        let history = scratch.0.join("state/seen.json");
+        std::fs::write(&history, b"{").expect("damaged rollback history");
+        let app = scratch.app();
+
+        let unlock = |anyway| {
+            if with_key {
+                app.unlock_with_key(Some(PIN), anyway)
+            } else {
+                app.recover(&recovery, PASSWORD, anyway)
+            }
+        };
+        assert_eq!(
+            unlock(false).expect_err("needs acknowledgment").kind,
+            "rollback"
+        );
+        assert_eq!(app.status().store, StoreState::Locked);
+        unlock(true).expect("credential accepted");
+        assert_eq!(app.status().store, StoreState::Unlocked);
+        assert!(
+            app.status()
+                .seen_warning
+                .expect("history notice")
+                .contains("seen.json")
+        );
+    }
+}
+
+#[test]
 fn a_new_way_in_needs_the_password() {
     let scratch = Scratch::new("confirm");
     let app = scratch.app();
