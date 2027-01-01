@@ -540,15 +540,33 @@ fn orphaned_master_fixture() {
         return;
     };
     let scratch = Scratch(PathBuf::from(root));
+    let termination = std::env::var_os("SSHABLE_TEST_GRACEFUL")
+        .is_some_and(|value| value == "1")
+        .then(|| sshable_native::termination_signal().expect("termination listener"));
     let mut host = host("sshable-pw");
     host.password = Some(PASSWORD.to_owned());
     let connections = scratch.connections(&[&host], &[]);
     connections
         .enable(&host.id, &scratch.control())
         .expect("signed in");
+    if let Some(termination) = termination {
+        assert!(tauri::async_runtime::block_on(termination));
+        connections.close();
+        std::process::exit(0);
+    }
     loop {
         std::thread::park();
     }
+}
+
+#[cfg(target_os = "linux")]
+fn launch_master_fixture(scratch: &Scratch, graceful: bool) -> std::process::Child {
+    Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", "orphaned_master_fixture", "--ignored"])
+        .env("SSHABLE_TEST_ORPHAN_ROOT", &scratch.0)
+        .env("SSHABLE_TEST_GRACEFUL", if graceful { "1" } else { "0" })
+        .spawn()
+        .expect("start fixture")
 }
 
 #[cfg(target_os = "linux")]
@@ -558,11 +576,7 @@ fn closes_a_master_on_restart_after_a_crash() {
     let scratch = Scratch::new("orphan");
     let control = scratch.control();
     let user = "sshable-pw";
-    let mut child = Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", "orphaned_master_fixture", "--ignored"])
-        .env("SSHABLE_TEST_ORPHAN_ROOT", &scratch.0)
-        .spawn()
-        .expect("start fixture");
+    let mut child = launch_master_fixture(&scratch, false);
     let started = until(Duration::from_secs(15), || {
         master(&control, user, ADDRESS).is_some()
     });
@@ -574,6 +588,49 @@ fn closes_a_master_on_restart_after_a_crash() {
 
     let _restarted = scratch.connections(&[], &[]);
     assert_eq!(master(&control, user, ADDRESS), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn sigterm_closes_the_live_master_before_exit() {
+    let scratch = Scratch::new("live-sigterm");
+    let control = scratch.control();
+    let user = "sshable-pw";
+    let mut child = launch_master_fixture(&scratch, true);
+    let started = until(Duration::from_secs(15), || {
+        master(&control, user, ADDRESS).is_some()
+    });
+    if !started {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    assert!(started, "fixture never signed in");
+    let master_pid = master(&control, user, ADDRESS).expect("live OpenSSH PID");
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .expect("kill runs")
+            .success()
+    );
+
+    let mut exit = None;
+    let stopped = until(Duration::from_secs(15), || {
+        exit = child.try_wait().expect("fixture status");
+        exit.is_some()
+    });
+    if !stopped {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    assert!(exit.is_some_and(|status| status.success()), "{exit:?}");
+    assert_eq!(master(&control, user, ADDRESS), None);
+    assert!(
+        !Path::new(&format!("/proc/{master_pid}")).exists(),
+        "master is still running"
+    );
+    assert!(!scratch.0.join("run/broker.sock").exists());
 }
 
 #[test]

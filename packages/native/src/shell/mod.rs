@@ -150,11 +150,17 @@ pub fn run(context: Context<Wry>) {
     });
 }
 
+/// Subscribes synchronously so the app is ready to handle termination before it shows a window.
+pub fn termination_signal() -> std::io::Result<impl Future<Output = bool> + Send> {
+    let mut signals = Signals::new([Signal::Term, Signal::Int, Signal::Hup])?;
+    Ok(async move { matches!(signals.next().await, Some(Ok(_))) })
+}
+
 /// Route termination through the normal Exit event so the connection engine can clean up.
 fn watch_quit(handle: tauri::AppHandle) -> std::io::Result<()> {
-    let mut signals = Signals::new([Signal::Term, Signal::Int, Signal::Hup])?;
+    let termination = termination_signal()?;
     tauri::async_runtime::spawn(async move {
-        if let Some(Ok(_)) = signals.next().await {
+        if termination.await {
             handle.exit(0);
         }
     });
