@@ -29,7 +29,7 @@ use crate::control::ControlPath;
 use crate::fido::{FidoError, Finder, RP_ID, Resident, SecurityKeys, StoreKey, setup};
 use crate::scan::scan;
 use crate::settings::{Settings, Shortcuts, WhileLocked};
-use crate::store::{Cost, KeyInput, Seen, Store, StoreError};
+use crate::store::{Cost, HostEdit, KeyInput, Seen, Store, StoreError};
 
 /// Sets up the global shortcuts of quick secrets (`apps/dca`): `Err` says why they do not work
 /// or what the person has to do instead, for the settings page.
@@ -517,11 +517,12 @@ impl App {
         store_password: Option<&str>,
     ) -> Result<(), Failure> {
         let input = form.input();
-        if self
-            .unlocked()?
-            .edit_host_with_password(id, &input, store_password)?
-        {
-            self.connections.check_host(id);
+        let mut store = self.unlocked()?;
+        let edit = store.edit_host_with_password(id, &input, store_password)?;
+        match edit {
+            HostEdit::Reconnect => self.connections.replace_host(id),
+            HostEdit::Retry => self.connections.check_host(id),
+            HostEdit::Unchanged => {}
         }
         Ok(())
     }

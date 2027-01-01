@@ -64,6 +64,13 @@ const SECURITY_KEYS: usize = 10;
 const KEYS_WITHOUT_PASSWORD: usize = 2;
 const STORE_ID_BYTES: usize = 16;
 
+#[derive(PartialEq, Eq)]
+pub(crate) enum HostEdit {
+    Unchanged,
+    Retry,
+    Reconnect,
+}
+
 pub struct Store {
     path: PathBuf,
     seen: Seen,
@@ -638,6 +645,7 @@ impl Store {
     /// Saves the edit and reports whether it changes the host’s sign-in.
     pub fn edit_host(&mut self, id: &str, input: &HostInput) -> Result<bool, StoreError> {
         self.edit_host_with_password(id, input, None)
+            .map(|edit| edit != HostEdit::Unchanged)
     }
 
     pub(crate) fn edit_host_with_password(
@@ -645,23 +653,31 @@ impl Store {
         id: &str,
         input: &HostInput,
         store_password: Option<&str>,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<HostEdit, StoreError> {
         let before = self.body()?;
         let mut body = before.clone();
         body.edit_host(id, input, &mut item_id)?;
         let old = before.host(id)?;
         let new = body.host(id)?;
         self.confirm_host_keys(old, new, input, store_password)?;
-        let sign_in_changed = old.address != new.address
+        let edit = if old.address != new.address
             || old.port != new.port
             || old.user != new.user
-            || old.password != new.password
+            || old.host_keys.iter().any(|key| !new.host_keys.contains(key))
+        {
+            HostEdit::Reconnect
+        } else if old.password != new.password
             || old.totp != new.totp
             || old.key != new.key
-            || old.host_keys != new.host_keys;
+            || old.host_keys != new.host_keys
+        {
+            HostEdit::Retry
+        } else {
+            HostEdit::Unchanged
+        };
         self.save(body)?;
         tracing::info!(host_id = %id, "native.host.edited");
-        Ok(sign_in_changed)
+        Ok(edit)
     }
 
     /// Resolves retained credentials for a Test Connection after checking added host keys.

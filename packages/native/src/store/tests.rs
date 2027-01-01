@@ -1126,3 +1126,38 @@ fn key_history_is_checked_again_after_the_credential_operation() {
     ));
     assert!(store.is_locked());
 }
+
+#[test]
+fn only_connection_identity_changes_require_replacing_the_live_master() {
+    let scratch = Scratch::new("edit-connection");
+    let mut store = scratch.create();
+    let form = HostInput {
+        host_keys: vec![HOST_KEY.to_owned()],
+        ..input("router")
+    };
+    let id = store.add_host(&form).expect("host added");
+    let renamed = HostInput {
+        name: "gateway".to_owned(),
+        ..form
+    };
+    assert!(matches!(
+        store.edit_host_with_password(&id, &renamed, None),
+        Ok(HostEdit::Unchanged)
+    ));
+    let new_password = HostInput {
+        password: Change::Set(Zeroizing::new("new host password".to_owned())),
+        ..renamed
+    };
+    assert!(matches!(
+        store.edit_host_with_password(&id, &new_password, None),
+        Ok(HostEdit::Retry)
+    ));
+    let removed = HostInput {
+        host_keys: Vec::new(),
+        ..new_password
+    };
+    assert!(matches!(
+        store.edit_host_with_password(&id, &removed, None),
+        Ok(HostEdit::Reconnect)
+    ));
+}

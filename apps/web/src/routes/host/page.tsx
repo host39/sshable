@@ -153,6 +153,12 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
         </Link>
       </header>
       <form onSubmit={save} className="flex flex-col gap-3">
+        {host && (
+          <p className="hint">
+            Changing the address, port, or user, or removing a trusted host key, closes the current
+            connection when you save.
+          </p>
+        )}
         <div className="panel">
           <label className="field-label">
             Name
