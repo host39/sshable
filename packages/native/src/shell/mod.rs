@@ -14,7 +14,7 @@ use crate::harden::harden;
 use crate::shell::shortcuts::Action;
 use crate::shell::tray::Tray;
 use crate::store::Cost;
-use crate::triggers::watch_locks;
+use crate::triggers::{LockMonitor, watch_locks};
 use crate::{logging, show};
 
 /// Given to the app when Start at Login launches it: start without showing the window.
@@ -62,12 +62,16 @@ pub fn run(context: Context<Wry>) {
             app.state::<App>().keys(shortcuts::bind(app.handle()));
             let handle = app.handle().clone();
             let reading = handle.clone();
+            let lock_monitor = std::sync::Arc::new(LockMonitor::default());
+            #[cfg(target_os = "linux")]
+            app.manage(std::sync::Arc::clone(&lock_monitor));
             watch_locks(
                 move || reading.state::<App>().idle_lock(),
                 move |trigger| {
                     tracing::info!(trigger = ?trigger, "native.store.lock-triggered");
                     handle.state::<App>().lock();
                 },
+                lock_monitor,
             );
             match tray::start(app.handle()) {
                 Ok(()) => {

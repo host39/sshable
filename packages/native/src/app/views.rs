@@ -36,6 +36,8 @@ pub struct Status {
     pub path: Option<PathBuf>,
     /// Why the store file could not be opened at start.
     pub problem: Option<String>,
+    /// Live desktop lock capabilities on Linux.
+    pub lock_triggers: Option<crate::triggers::LockAvailability>,
     /// Empty unless unlocked: names and addresses are encrypted too.
     pub hosts: Vec<HostView>,
     pub keys: Vec<KeyView>,
@@ -114,6 +116,7 @@ impl Status {
             store: StoreState::Missing,
             path,
             problem,
+            lock_triggers: None,
             hosts: Vec::new(),
             keys: Vec::new(),
             password: false,

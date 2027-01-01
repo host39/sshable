@@ -4,7 +4,7 @@ The store locks on its own before the machine sleeps, when the screen locks and 
 
 ## Lock Triggers
 
-`watch_locks` watches every source and calls the app's lock function with the trigger. On Linux, sleep and screen-lock sources that are unavailable at startup are logged (`native.lock.trigger-unavailable`). Idle detection keeps looking if no source answers and prefers a desktop source over the logind hint when one becomes available.
+`watch_locks` watches every source and calls the app's lock function with the trigger. On Linux, sleep and screen-lock watchers retry if the system bus is missing or a subscription ends. Idle detection keeps looking if no source answers and prefers a desktop source over the logind hint when one becomes available.
 
 | Trigger | Linux |
 | --- | --- |
@@ -21,6 +21,12 @@ The store locks on its own before the machine sleeps, when the screen locks and 
 On Linux the session is the logind session SSHable runs in, or the user's display session when SSHable was started outside one, such as by a user service.
 
 `idleLockMinutes` in `settings.json` sets the idle timeout: 15 by default, 0 never locks on idle. Each trigger calls `Store::lock`; what enabled connections do then follows `whileLocked` (#14). The app (#19) passes `App::lock` in and reads the idle timeout at each poll, so a change in Settings applies at once. Locking also cancels a [security key](security-keys.md) that still waits for a touch.
+
+## Linux Desktop Status
+
+Settings reports sleep, screen lock, and idle separately. **Depends on your desktop** means SSHable can observe a signal or hint, and the session must provide it for locking to work. This includes the logind idle hint, which some desktops never set. For sleep, this status also covers an active subscription without a delay inhibitor. When all three sources are unavailable, Hosts offers a reminder to lock the store by hand.
+
+The signal handlers and idle recovery can be checked with a private D-Bus session. Full desktop checks on GNOME, KDE, Xfce, Cinnamon, and Sway remain pending. Wayland's ext-idle-notify is a candidate where the compositor advertises it. It needs a Wayland session and support from the running compositor, so SSHable does not count it as an available trigger today.
 
 ## Memory
 

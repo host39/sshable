@@ -45,10 +45,17 @@ export type Ask = { name: string; pin: string | null };
 /** An SSH key on a connected security key. */
 export type FoundKey = { application: string; user: string; fingerprint: string };
 
+export type TriggerAvailability = "checking" | "unavailable" | "desktopDependent" | "available";
+
 export type Status = {
   store: StoreState;
   path: string | null;
   problem: string | null;
+  lockTriggers: {
+    sleep: TriggerAvailability;
+    screenLock: TriggerAvailability;
+    idle: TriggerAvailability;
+  } | null;
   hosts: HostView[];
   keys: KeyView[];
   /** Whether the store opens with a password. */

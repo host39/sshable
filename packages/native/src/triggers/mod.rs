@@ -17,6 +17,46 @@ use std::time::Duration;
 /// How often the idle time is read: the lock comes at most this late.
 const IDLE_POLL: Duration = Duration::from_secs(15);
 
+/// Whether a Linux desktop can currently supply a lock trigger.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Availability {
+    Unavailable,
+    #[default]
+    Checking,
+    DesktopDependent,
+    Available,
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockAvailability {
+    pub sleep: Availability,
+    pub screen_lock: Availability,
+    pub idle: Availability,
+}
+
+#[derive(Default)]
+pub struct LockMonitor {
+    #[cfg(target_os = "linux")]
+    pub(crate) sources: std::sync::Mutex<[Availability; 4]>,
+}
+
+impl LockMonitor {
+    #[cfg(target_os = "linux")]
+    pub fn availability(&self) -> LockAvailability {
+        let sources = self
+            .sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        LockAvailability {
+            sleep: sources[0],
+            screen_lock: sources[1].max(sources[2]),
+            idle: sources[3],
+        }
+    }
+}
+
 /// Why the store locked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
