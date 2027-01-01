@@ -9,7 +9,7 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 
 use crate::app::{
     App, Failure, FoundKey, HostForm, KeyForm, KeyView, PickerView, Repeat, RotationView, ScanView,
-    SettingsForm, Status,
+    SettingsForm, StartupProblem, Status,
 };
 
 /// The label of the quick secret picker window (`tauri.conf.json`).
@@ -113,13 +113,28 @@ async fn run<T: Send + 'static>(
     handle: AppHandle,
     job: impl FnOnce(&App) -> Result<T, Failure> + Send + 'static,
 ) -> Result<T, Failure> {
-    tauri::async_runtime::spawn_blocking(move || job(&handle.state::<App>()))
-        .await
-        .map_err(|error| Failure::message(error.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(app) = handle.try_state::<App>() {
+            return job(&app);
+        }
+        let problem = handle.try_state::<StartupProblem>().map_or_else(
+            || "SSHable could not start.".to_owned(),
+            |problem| problem.0.to_string(),
+        );
+        Err(Failure::message(problem))
+    })
+    .await
+    .map_err(|error| Failure::message(error.to_string()))?
 }
 
 #[tauri::command]
 async fn status(handle: AppHandle) -> Result<Status, Failure> {
+    if let Some(problem) = handle.try_state::<StartupProblem>() {
+        return Ok(Status {
+            startup_problem: Some(problem.0.to_string()),
+            ..Status::missing(None, None)
+        });
+    }
     #[cfg(target_os = "linux")]
     let lock_triggers = handle
         .try_state::<std::sync::Arc<crate::triggers::LockMonitor>>()

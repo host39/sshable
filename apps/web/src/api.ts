@@ -56,6 +56,8 @@ export type Status = {
     screenLock: TriggerAvailability;
     idle: TriggerAvailability;
   } | null;
+  settingsProblem: string | null;
+  startupProblem: string | null;
   hosts: HostView[];
   keys: KeyView[];
   /** Whether the store opens with a password. */

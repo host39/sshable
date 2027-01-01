@@ -22,14 +22,38 @@ export function AppRouter() {
   if (!status) {
     return <DefaultLoading />;
   }
+  if (status.startupProblem) {
+    return (
+      <StoreProblem
+        title="SSHable Could Not Start"
+        problem={`${status.startupProblem} Restart SSHable after fixing the problem.`}
+      />
+    );
+  }
+  const settingsNotice = status.settingsProblem && (
+    <p role="alert" className="panel text-sm wrap-anywhere">
+      {status.settingsProblem}
+    </p>
+  );
   if (status.store === "missing") {
-    return <CreateStore problem={status.problem} />;
+    return (
+      <>
+        {settingsNotice}
+        <CreateStore problem={status.problem} />
+      </>
+    );
   }
   if (status.store === "locked") {
-    return <UnlockStore />;
+    return (
+      <>
+        {settingsNotice}
+        <UnlockStore />
+      </>
+    );
   }
   return (
     <div className="flex flex-col gap-3">
+      {settingsNotice}
       {status.ask && <HostAsk key={status.ask.name} ask={status.ask} />}
       <Routes>
         <Route path={path.home} element={<HomePage />} />

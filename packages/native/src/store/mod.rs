@@ -10,6 +10,7 @@ mod body;
 mod cost;
 mod error;
 mod file;
+pub(crate) use crate::store::file::write_atomic;
 mod host;
 mod key;
 mod pin;
@@ -41,7 +42,7 @@ use rsauth::vault::{
 use zeroize::Zeroizing;
 
 use crate::folders;
-use crate::store::file::{FORMAT, Lock, StoreFile, sibling, write_atomic};
+use crate::store::file::{FORMAT, Lock, StoreFile, sibling};
 use crate::store::pin::Pins;
 use crate::store::rotate::Rotation;
 

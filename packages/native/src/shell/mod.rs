@@ -37,8 +37,8 @@ pub fn run(context: Context<Wry>) {
         // over its `pick` or `repeat` command (#26).
         .plugin(tauri_plugin_single_instance::init(
             |app, args, _cwd| match args.get(1).and_then(|argument| Action::parse(argument)) {
-                Some(action) => shortcuts::act(app, action),
-                None => show(app),
+                Some(action) if app.try_state::<App>().is_some() => shortcuts::act(app, action),
+                _ => show(app),
             },
         ))
         // Quick secret shortcuts on X11 and macOS (#26); `shortcuts.rs` registers them.
@@ -52,13 +52,29 @@ pub fn run(context: Context<Wry>) {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(handler())
         .setup(|app| {
-            let paths = App::paths().ok_or("HOME or XDG_RUNTIME_DIR is not set")?;
-            app.manage(App::new(
-                paths,
-                Cost::calibrated(),
-                Box::new(SystemBoard::default()),
-                Box::new(Hid::default()),
-            )?);
+            let state = App::paths()
+                .ok_or_else(|| {
+                    crate::app::Failure::message("HOME or the runtime directory is unavailable.")
+                })
+                .and_then(|paths| {
+                    App::new(
+                        paths,
+                        Cost::calibrated(),
+                        Box::new(SystemBoard::default()),
+                        Box::new(Hid::default()),
+                    )
+                });
+            match state {
+                Ok(state) => {
+                    app.manage(state);
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "native.app.start-failed");
+                    app.manage(crate::app::StartupProblem(error));
+                    show(app.handle());
+                    return Ok(());
+                }
+            }
             app.state::<App>().keys(shortcuts::bind(app.handle()));
             let handle = app.handle().clone();
             let reading = handle.clone();

@@ -29,6 +29,10 @@ impl Scratch {
         }
         .save(&settings)
         .expect("settings saved");
+        self.app_from(settings)
+    }
+
+    fn app_from(&self, settings: PathBuf) -> App {
         App::new(
             Paths {
                 settings,
@@ -47,6 +51,28 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn starts_and_reports_settings_salvage() {
+    let scratch = Scratch::new("settings-salvage");
+    for (name, input, expected_idle) in [
+        ("empty", "", 15),
+        ("unknown", r#"{"future":true,"idleLockMinutes":30}"#, 30),
+        (
+            "misspelled",
+            r#"{"whileLocked":"closeAl","idleLockMinutes":45}"#,
+            45,
+        ),
+    ] {
+        let settings = scratch.0.join(format!("{name}.json"));
+        std::fs::write(&settings, input).expect("damaged settings");
+        let app = scratch.app_from(settings);
+        assert_eq!(app.status().store, StoreState::Missing);
+        assert!(app.status().settings_problem.is_some());
+        assert_eq!(app.settings_form().idle_lock_minutes, expected_idle);
+        assert_eq!(app.settings_form().while_locked, WhileLocked::CloseAll);
     }
 }
 
