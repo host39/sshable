@@ -159,7 +159,7 @@ export type RotationView = {
   recoveryKey: string | null;
 };
 
-export type CredentialChange = "addPassword" | "enrollKey" | "makeRecoveryKey";
+export type CredentialChange = "addPassword" | "enrollKey" | "makeRecoveryKey" | "registerProvider";
 
 export const api = {
   status: () => invoke<Status>("status"),
@@ -203,7 +203,8 @@ export const api = {
   testHost: (id: string | null, form: HostForm, storePassword: string | null = null) =>
     invoke<void>("test_host", { id, form, storePassword }),
   scanHost: (address: string, port: number) => invoke<HostKey[]>("scan_host", { address, port }),
-  addKey: (form: KeyForm) => invoke<KeyView>("add_key", { form }),
+  addKey: (form: KeyForm, storePassword: string | null = null) =>
+    invoke<KeyView>("add_key", { form, storePassword }),
   importKey: (name: string, passphrase: string | null) =>
     invoke<KeyView | null>("import_key", { name, passphrase }),
   removeKey: (id: string) => invoke<void>("remove_key", { id }),

@@ -409,11 +409,14 @@ impl App {
             .find(|found| FoundKey::from(*found).fingerprint == fingerprint)
             .and_then(|found| found.key.to_openssh(LineEnding::LF).ok())
             .ok_or(StoreError::NotFound)?;
-        self.add_input(&KeyInput::Import {
-            name,
-            private,
-            passphrase: None,
-        })
+        self.add_input(
+            &KeyInput::Import {
+                name,
+                private,
+                passphrase: None,
+            },
+            None,
+        )
     }
 
     /// Wipes the store from memory. Live connections follow `whileLocked` (#14): kept by
@@ -637,12 +640,20 @@ impl App {
     }
 
     /// Adds a key and returns it, so a generated key's public key can be copied at once.
-    pub fn add_key(&self, form: KeyForm) -> Result<KeyView, Failure> {
-        self.add_input(&form.input())
+    pub fn add_key(&self, form: KeyForm, store_password: Option<&str>) -> Result<KeyView, Failure> {
+        self.add_input(&form.input(), store_password)
     }
 
-    fn add_input(&self, input: &KeyInput) -> Result<KeyView, Failure> {
+    fn add_input(
+        &self,
+        input: &KeyInput,
+        store_password: Option<&str>,
+    ) -> Result<KeyView, Failure> {
         let mut store = self.unlocked()?;
+        if matches!(input, KeyInput::Pkcs11 { .. }) {
+            store.confirm(store_password)?;
+            self.require_store_change(&store, CredentialChange::RegisterProvider, true)?;
+        }
         let id = store.add_key(input)?;
         let key = store
             .keys()?
@@ -667,11 +678,14 @@ impl App {
             std::fs::read_to_string(path)
                 .map_err(|_| Failure::message("That file is not an OpenSSH private key."))?,
         );
-        self.add_input(&KeyInput::Import {
-            name,
-            private,
-            passphrase,
-        })
+        self.add_input(
+            &KeyInput::Import {
+                name,
+                private,
+                passphrase,
+            },
+            None,
+        )
     }
 
     pub fn remove_key(&self, id: &str) -> Result<(), Failure> {

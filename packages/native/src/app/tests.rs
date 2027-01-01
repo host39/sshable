@@ -248,9 +248,12 @@ fn generated_keys_come_back_with_their_public_key() {
     let app = scratch.app();
     app.create(PASSWORD).expect("created");
     let key = app
-        .add_key(KeyForm::Generate {
-            name: "laptop".to_owned(),
-        })
+        .add_key(
+            KeyForm::Generate {
+                name: "laptop".to_owned(),
+            },
+            None,
+        )
         .expect("generated");
     assert!(key.public.starts_with("ssh-ed25519 "));
     assert_eq!(key.kind, "file");
@@ -588,6 +591,51 @@ fn passwordless_enrollment_proof_survives_a_new_key_pin_prompt_and_can_only_be_u
             .message
             .contains("Confirm this change")
     );
+}
+
+#[test]
+fn registering_a_pkcs11_provider_requires_a_store_credential() {
+    let scratch = Scratch::new("authorize-provider");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    let public = app
+        .add_key(
+            KeyForm::Generate {
+                name: "Fixture".to_owned(),
+            },
+            None,
+        )
+        .expect("fixture key")
+        .public;
+    let token = |name: &str| KeyForm::Pkcs11 {
+        name: name.to_owned(),
+        provider: "/usr/lib/sshable-test-placeholder.so".to_owned(),
+        public: public.clone(),
+        pin: None,
+    };
+    assert!(app.add_key(token("Missing password"), None).is_err());
+    assert!(app.add_key(token("Wrong password"), Some("wrong")).is_err());
+    assert_eq!(app.status().keys.len(), 1);
+    app.add_key(token("With password"), Some(PASSWORD))
+        .expect("password authorized provider");
+
+    for name in ["First", "Second"] {
+        scratch.2.unplug_all();
+        let key = SoftwareKey::new(Some(PIN));
+        scratch.2.plug(&key);
+        app.add_security_key(name, Some(PASSWORD), Some(PIN))
+            .expect("enrolled");
+    }
+    app.remove_password(PASSWORD).expect("hardware-only store");
+    app.authorize_store_change(CredentialChange::AddPassword, Some(PIN))
+        .expect("authorized a different action");
+    assert!(app.add_key(token("Unconfirmed"), None).is_err());
+    app.authorize_store_change(CredentialChange::RegisterProvider, Some(PIN))
+        .expect("existing key confirmed");
+    app.add_key(token("With security key"), None)
+        .expect("security key authorized provider");
+    assert!(app.add_key(token("Reused confirmation"), None).is_err());
+    assert_eq!(app.status().keys.len(), 3);
 }
 
 #[test]
