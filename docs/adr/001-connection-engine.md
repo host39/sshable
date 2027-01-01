@@ -34,17 +34,17 @@ SSHable runs the system `ssh` as the control master, one child process per enabl
 | Private key | A private agent socket inside SSHable that holds only this host's key |
 | Key passphrase | Never sent to `ssh`: SSHable decrypts the stored key in memory with it and the agent serves the decrypted key |
 | FIDO2 PIN | Asked by SSHable's window when the key needs it, used by the agent (below) |
-| PKCS#11 PIN | Askpass prompt `Enter PIN for ...`, from the store or asked in SSHable's window |
+| PKCS#11 PIN | The saved PIN answers the local OpenSSH askpass prompt `Enter PIN for ...` |
 
 - **Askpass.** The master gets `SSH_ASKPASS` pointing at the SSHable binary in helper mode and `SSH_ASKPASS_REQUIRE=force`, with `DISPLAY`, `WAYLAND_DISPLAY` and `SSH_AUTH_SOCK` removed. `ssh` passes every prompt text as the helper's argument and reads the answer from its standard output. The helper holds no secret: it forwards the prompt over a Unix socket in `$XDG_RUNTIME_DIR/sshable/` (directory `0700`) to the running app, which checks the peer with `SO_PEERCRED` (same user, and the peer's parent is a master SSHable started) before it answers. The child environment carries the socket path and, on Linux, a launch identifier for process recovery. It carries no stored credentials.
 - **Prompt order.** Servers ask in whatever order their PAM stack or `AuthenticationMethods` sets, so SSHable matches each prompt by its text, not its position: `password` prompts get the password; `Verification code`, `One-time`, `OTP`, `token` and `code` prompts get a fresh TOTP code; `Enter PIN for` gets the PIN. The broker gives each answer at most once per attempt. A repeated password prompt is classified as a rejected password. The broker declines unknown and host-key confirmation prompts. SSHable reports a local failure reason without displaying the prompt text.
-- **Agent.** SSHable serves the SSH agent protocol on a private socket per enabled host, in the same `0700` directory, answering only the master it started (`SO_PEERCRED` process check). The master gets `IdentityAgent=<socket>`, `IdentityFile=none` and `IdentitiesOnly=no`, so `ssh` offers exactly the agent's one key and never reads `~/.ssh/id_*`. The agent is in-process Rust on `ssh-key` (OpenSSH key parsing, passphrase decryption) and `ssh-agent-lib`; the spike stood in the system `ssh-agent` for it.
+- **Agent.** SSHable serves the SSH agent protocol on a private socket per enabled host, in the same `0700` directory, answering only the master it started (`SO_PEERCRED` process check). The master gets `IdentityAgent=<socket>`, `IdentityFile=none` and `IdentitiesOnly=no`, so `ssh` offers exactly the agent's one key and never reads `~/.ssh/id_*`. The agent runs inside the native process and uses `ssh-key` to parse keys and decrypt passphrase-protected key files.
 - **Memory.** The Rust core keeps stored secrets in zeroizing types and clears the decrypted store on lock. The app may hold a separate copy during an active sign-in or security key operation. The web view receives host names, states and secret names.
 
 ### Hardware Keys
 
 - **FIDO2 (`sk-ed25519`, `sk-ecdsa`).** The store keeps the key handle (the content of the `id_*_sk` file: credential id, application, flags), the public key and whether the key wants a PIN. OpenSSH's own security key path needs the handle as a file on disk, so instead SSHable's agent signs on the device itself through SSHable's CTAP2 client ([ADR-003](./003-security-key-client.md)). The window shows **Touch Your Key** while the agent waits, and asks for the PIN when the key requires one. Resident keys can be imported from the device. A spike with a real key belongs to #17; without one, tests use a software authenticator and the PR says so.
-- **PIV and PKCS#11.** The store keeps the provider library path, the token label or slot and the public key. The master gets `PKCS11Provider=<path>`, so OpenSSH's `ssh-pkcs11-helper` does the signing and asks for the PIN through askpass, which SSHable answers from the store or by asking in its window. The library path is not secret.
+- **PIV and PKCS#11.** The store keeps the provider library path, the public key, and an optional PIN. OpenSSH gets `PKCS11Provider=<path>` and loads the library. The broker answers a local PIN prompt only when a PIN is saved. Registering a provider requires the current store password or confirmation with an enrolled store security key.
 
 ### Host Keys
 
@@ -75,7 +75,7 @@ Tauri 2 (2.13 at the time of writing) with a Rust core in `packages/native` and 
 
 ### Negative
 
-- SSHable depends on the system OpenSSH (8.5 or newer) and on prompt texts, which PAM modules word differently. Unknown prompts fail with their text shown, and the match list grows as hosts need it.
+- SSHable depends on the system OpenSSH (8.5 or newer) and on prompt texts, which PAM modules word differently. Unknown prompts fail with a local explanation. The broker discards the original prompt text.
 - FIDO2 signing reimplements what OpenSSH already does with a handle file, through its own client (ADR-003), and needs a real key to verify.
 - The person's terminal must use the same `ControlPath` pattern and resolve the host the same way, or `%C` differs and `ssh` signs in on its own.
 - Wayland global shortcuts depend on the desktop; some desktops need a manual binding.
