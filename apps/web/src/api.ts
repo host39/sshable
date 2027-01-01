@@ -59,6 +59,9 @@ export type Status = {
   settingsProblem: string | null;
   seenWarning: string | null;
   startupProblem: string | null;
+  previousCopy: PreviousCopy | null;
+  usingPreviousCopy: boolean;
+  recoveredCopyNotice: string | null;
   hosts: HostView[];
   keys: KeyView[];
   /** Whether the store opens with a password. */
@@ -120,6 +123,12 @@ export function failureText(error: unknown): string {
   return String(error);
 }
 
+export type PreviousCopy = { epoch: number; modified: number | null };
+
+export function isDamaged(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "kind" in error && error.kind === "damaged";
+}
+
 export function isRollback(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as Failure).kind === "rollback";
 }
@@ -178,6 +187,7 @@ export const api = {
     invoke<KeyView>("add_found_key", { name, fingerprint }),
   lock: () => invoke<void>("lock"),
   openStore: () => invoke<boolean>("open_store"),
+  openPreviousStore: () => invoke<void>("open_previous_store"),
   exportStore: () => invoke<boolean>("export_store"),
   changePassword: (current: string, next: string) =>
     invoke<void>("change_password", { current, new: next }),

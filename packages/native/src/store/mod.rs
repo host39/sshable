@@ -33,7 +33,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, UNIX_EPOCH};
 
 use rsauth::vault::{
     Changes, Header, KdfParams, Keys, OsRandom, Random, RecoveryKey, Secret, Slot, SlotKind,
@@ -81,8 +81,21 @@ pub struct Store {
     cost: Cost,
     file: StoreFile,
     revision: [u8; 32],
+    previous: Option<RecoveryPreview>,
+    preserved: Option<PathBuf>,
+    restored_without_password: bool,
     open: Option<Box<Open>>,
     _lock: Lock,
+}
+
+struct RecoveryPreview {
+    original: Option<[u8; 32]>,
+}
+
+pub(crate) struct PreviousSelection {
+    file: StoreFile,
+    revision: [u8; 32],
+    preview: RecoveryPreview,
 }
 
 enum SeenWarning {
@@ -163,6 +176,9 @@ impl Store {
             cost,
             file,
             revision: Sha256::digest(&bytes).into(),
+            previous: None,
+            preserved: None,
+            restored_without_password: false,
             open: Some(Open::new(keys, body)),
             _lock: lock,
         };
@@ -174,8 +190,16 @@ impl Store {
     /// Opens the store at `path`, locked. Refuses another format before reading further.
     pub fn open(path: &Path, seen: Seen, cost: Cost) -> Result<Self, StoreError> {
         let lock = Lock::take(path)?;
-        let bytes = fs::read(path)?;
-        let file = StoreFile::parse(&bytes)?;
+        Self::from_bytes(path, seen, cost, lock, &fs::read(path)?)
+    }
+
+    fn from_bytes(
+        path: &Path,
+        seen: Seen,
+        cost: Cost,
+        lock: Lock,
+        bytes: &[u8],
+    ) -> Result<Self, StoreError> {
         Ok(Self {
             path: path.to_owned(),
             seen,
@@ -184,15 +208,90 @@ impl Store {
             reset_seen: false,
             seen_warning: None,
             cost,
-            file,
-            revision: Sha256::digest(&bytes).into(),
+            file: StoreFile::parse(bytes)?,
+            revision: Sha256::digest(bytes).into(),
+            previous: None,
+            preserved: None,
+            restored_without_password: false,
             open: None,
             _lock: lock,
         })
     }
 
+    pub(crate) fn previous_info(path: &Path) -> Option<(i64, Option<u64>)> {
+        let path = sibling(path, ".previous");
+        let file = StoreFile::parse(&fs::read(&path).ok()?).ok()?;
+        let modified = fs::metadata(path)
+            .and_then(|info| info.modified())
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|age| age.as_secs());
+        Some((file.vault.epoch, modified))
+    }
+
+    pub(crate) fn open_previous(path: &Path, seen: Seen, cost: Cost) -> Result<Self, StoreError> {
+        let lock = Lock::take(path)?;
+        let original = match fs::read(path) {
+            Ok(bytes) if StoreFile::parse(&bytes).is_ok() => return Err(StoreError::Changed),
+            Ok(bytes) => Some(Sha256::digest(&bytes).into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        let bytes = fs::read(sibling(path, ".previous"))?;
+        let mut store = Self::from_bytes(path, seen, cost, lock, &bytes)?;
+        store.previous = Some(RecoveryPreview { original });
+        Ok(store)
+    }
+
+    pub(crate) fn prepare_previous(&self) -> Result<PreviousSelection, StoreError> {
+        if !self.is_locked() {
+            return Err(StoreError::Invalid(
+                "Lock the store before opening its previous copy.",
+            ));
+        }
+        self.check_revision()?;
+        let original = self
+            .previous
+            .as_ref()
+            .map_or(Some(self.revision), |copy| copy.original);
+        let bytes = fs::read(sibling(&self.path, ".previous"))?;
+        let file = StoreFile::parse(&bytes)?;
+        if file.store != self.file.store {
+            return Err(StoreError::Invalid(
+                "The previous copy belongs to a different store.",
+            ));
+        }
+        Ok(PreviousSelection {
+            file,
+            revision: Sha256::digest(&bytes).into(),
+            preview: RecoveryPreview { original },
+        })
+    }
+
+    pub(crate) fn select_previous(&mut self, previous: PreviousSelection) {
+        self.use_file(previous.file);
+        self.revision = previous.revision;
+        self.previous = Some(previous.preview);
+    }
+
+    pub(crate) fn using_previous(&self) -> bool {
+        self.previous.is_some()
+    }
+
+    pub(crate) fn preserved_path(&self) -> Option<&Path> {
+        self.preserved.as_deref()
+    }
+
+    pub(crate) fn restored_without_password(&self) -> bool {
+        self.restored_without_password
+    }
+
     /// Refreshes a locked store from disk, leaving an unlocked copy available for export.
     pub(crate) fn refresh_for_unlock(&mut self) -> Result<bool, StoreError> {
+        if self.using_previous() {
+            self.check_revision()?;
+            return Ok(false);
+        }
         let bytes = fs::read(&self.path)?;
         let revision = Sha256::digest(&bytes).into();
         if self.revision != revision {
@@ -207,8 +306,33 @@ impl Store {
     }
 
     fn check_revision(&self) -> Result<(), StoreError> {
-        read_expected(&self.path, Some(self.revision))?;
+        if let Some(preview) = &self.previous {
+            read_expected(&self.path, preview.original)?;
+            read_expected(&sibling(&self.path, ".previous"), Some(self.revision))?;
+        } else {
+            read_expected(&self.path, Some(self.revision))?;
+        }
         Ok(())
+    }
+
+    fn restore_previous(&mut self) -> Result<bool, StoreError> {
+        let Some(preview) = &self.previous else {
+            return Ok(false);
+        };
+        let original = read_expected(&self.path, preview.original)?;
+        let backup = sibling(&self.path, ".previous");
+        let copy = read_expected(&backup, Some(self.revision))?.ok_or(StoreError::Changed)?;
+        let preserved = original
+            .map(|bytes| {
+                let archive = sibling(&self.path, &format!(".damaged-{}", item_id()));
+                write_atomic(&archive, &bytes)?;
+                Ok::<PathBuf, StoreError>(archive)
+            })
+            .transpose()?;
+        write_atomic_checked(&self.path, &copy, || self.check_revision())?;
+        self.previous = None;
+        self.preserved = preserved;
+        Ok(true)
     }
 
     /// Reopens the same path without trying to take its lock a second time.
@@ -222,6 +346,9 @@ impl Store {
         let bytes = fs::read(path)?;
         let file = StoreFile::parse(&bytes)?;
         self.lock();
+        self.previous = None;
+        self.preserved = None;
+        self.restored_without_password = false;
         self.use_file(file);
         self.revision = Sha256::digest(&bytes).into();
         Ok(true)
@@ -276,8 +403,9 @@ impl Store {
     pub(crate) fn unlock_with(&mut self, keys: Keys, anyway: bool) -> Result<(), StoreError> {
         let opened = self.authenticated(keys)?;
         self.confirm_current_history(anyway)?;
+        let restored = self.restore_previous()?;
         self.open = Some(opened);
-        self.reset_seen |= anyway;
+        self.reset_seen |= anyway || restored;
         self.remember();
         tracing::info!(epoch = self.file.vault.epoch, "native.store.unlocked");
         Ok(())
@@ -307,7 +435,7 @@ impl Store {
     }
 
     fn checked_epoch(&self, anyway: bool) -> Result<Option<i64>, StoreError> {
-        if anyway {
+        if anyway || self.using_previous() {
             return Ok(None);
         }
         let disk = if self.reset_seen {
@@ -569,11 +697,16 @@ impl Store {
         let slot = password_slot(&keys, &self.cost, &id, new, params)?;
         let recovered = self.authenticated(keys)?;
         self.confirm_current_history(anyway)?;
+        let restored = self.restore_previous()?;
+        if restored {
+            self.reset_seen = true;
+            self.remember();
+        }
         let previous_open = self.open.replace(recovered);
         let previous_epoch = self.seen_epoch;
         let previous_key = self.seen_key.clone();
         let previous_reset = self.reset_seen;
-        if anyway {
+        if anyway || restored {
             self.seen_epoch = Some(self.file.vault.epoch);
             self.seen_key = Some(self.file.vault.kid.clone());
             self.reset_seen = true;
@@ -590,8 +723,13 @@ impl Store {
             self.seen_epoch = previous_epoch;
             self.seen_key = previous_key;
             self.reset_seen = previous_reset;
+            if restored {
+                self.restored_without_password = true;
+                return Err(StoreError::RestoredPasswordFailed);
+            }
             return Err(error);
         }
+        self.restored_without_password = false;
         tracing::info!(epoch = self.file.vault.epoch, "native.store.recovered");
         Ok(())
     }

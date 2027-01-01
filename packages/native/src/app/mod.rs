@@ -152,14 +152,24 @@ impl App {
         let mut status = {
             let store = self.store();
             let Some(opened) = store.as_ref() else {
+                let previous_copy = path
+                    .as_deref()
+                    .and_then(Store::previous_info)
+                    .map(Into::into);
                 return Status {
                     settings_problem: self.settings_problem.clone(),
+                    previous_copy,
                     ..Status::missing(path, guard(&self.problem).clone())
                 };
             };
             let Ok(body) = opened.body() else {
+                let previous_copy = path
+                    .as_deref()
+                    .and_then(Store::previous_info)
+                    .map(Into::into);
                 return Status {
                     settings_problem: self.settings_problem.clone(),
+                    previous_copy,
                     ..Status::locked(path, opened)
                 };
             };
@@ -459,6 +469,28 @@ impl App {
         guard(&self.failures).clear();
         guard(&self.last).take();
         guard(&self.found).clear();
+        Ok(())
+    }
+
+    /// Selects the previous copy without replacing the damaged file until it is unlocked.
+    pub fn open_previous_store(&self) -> Result<(), Failure> {
+        let path = self.store_path()?;
+        let mut store = self.store();
+        if let Some(opened) = store.as_mut() {
+            let preview = opened.prepare_previous()?;
+            self.clear_enabled_hosts(true)?;
+            opened.select_previous(preview);
+        } else {
+            let preview = Store::open_previous(&path, Seen::new(&self.seen), self.cost)?;
+            self.clear_enabled_hosts(true)?;
+            *store = Some(preview);
+        }
+        self.cancel_request();
+        guard(&self.credential_grant).take();
+        self.connections.pause();
+        *guard(&self.problem) = None;
+        guard(&self.failures).clear();
+        guard(&self.last).take();
         Ok(())
     }
 
@@ -821,13 +853,27 @@ impl App {
     fn refresh_for_unlock(&self, opened: &mut Store) -> Result<(), Failure> {
         if opened.refresh_for_unlock()? {
             self.cancel_request();
-            let mut settings = self.settings_mut();
-            for id in settings.enabled.drain(..) {
-                self.connections.disable(&id);
-            }
-            settings.save(&self.settings_path)?;
+            self.clear_enabled_hosts(false)?;
         }
         Ok(())
+    }
+
+    fn clear_enabled_hosts(&self, require_save: bool) -> Result<(), Failure> {
+        let mut settings = self.settings_mut();
+        if settings.enabled.is_empty() {
+            return Ok(());
+        }
+        let mut updated = settings.clone();
+        let enabled = std::mem::take(&mut updated.enabled);
+        let saved = updated.save(&self.settings_path);
+        if saved.is_ok() || !require_save {
+            *settings = updated;
+            drop(settings);
+            for id in enabled {
+                self.connections.disable(&id);
+            }
+        }
+        Ok(saved?)
     }
 
     fn store(&self) -> MutexGuard<'_, Option<Store>> {

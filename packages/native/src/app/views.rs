@@ -41,6 +41,9 @@ pub struct Status {
     pub settings_problem: Option<String>,
     pub seen_warning: Option<String>,
     pub startup_problem: Option<String>,
+    pub previous_copy: Option<PreviousCopy>,
+    pub using_previous_copy: bool,
+    pub recovered_copy_notice: Option<String>,
     /// Empty unless unlocked: names and addresses are encrypted too.
     pub hosts: Vec<HostView>,
     pub keys: Vec<KeyView>,
@@ -52,6 +55,18 @@ pub struct Status {
     pub security_keys: Vec<SecurityKeyView>,
     /// The sign-in that waits for a security key (#35). Not told while locked: it names a host.
     pub ask: Option<AskView>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PreviousCopy {
+    pub epoch: i64,
+    pub modified: Option<u64>,
+}
+
+impl From<(i64, Option<u64>)> for PreviousCopy {
+    fn from((epoch, modified): (i64, Option<u64>)) -> Self {
+        Self { epoch, modified }
+    }
 }
 
 /// A host that waits for its security key: a touch, or the PIN when `pin` says why.
@@ -123,6 +138,9 @@ impl Status {
             settings_problem: None,
             seen_warning: None,
             startup_problem: None,
+            previous_copy: None,
+            using_previous_copy: false,
+            recovered_copy_notice: None,
             hosts: Vec::new(),
             keys: Vec::new(),
             password: false,
@@ -137,6 +155,17 @@ impl Status {
         Self {
             store: StoreState::Locked,
             seen_warning: store.seen_warning(),
+            using_previous_copy: store.using_previous(),
+            recovered_copy_notice: if store.restored_without_password() {
+                Some(StoreError::RestoredPasswordFailed.to_string())
+            } else {
+                store.preserved_path().map(|path| {
+                    format!(
+                        "The previous copy was restored. The damaged file is at {}.",
+                        path.display()
+                    )
+                })
+            },
             password: store.has_password(),
             recovery_key: store.has_recovery_key(),
             security_keys: store
@@ -576,6 +605,8 @@ impl From<StoreError> for Failure {
                 StoreError::Rollback | StoreError::StoreKeyChanged | StoreError::SeenUnavailable
             ) {
                 "rollback"
+            } else if matches!(error, StoreError::Damaged | StoreError::Format) {
+                "damaged"
             } else {
                 "error"
             },

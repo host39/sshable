@@ -29,6 +29,8 @@ pub enum StoreError {
     Rollback,
     /// The last accepted store version used a different key.
     StoreKeyChanged,
+    /// A previous copy was restored, but recovery could not set its new password.
+    RestoredPasswordFailed,
     /// The state file needed to check for a rollback cannot be read.
     SeenUnavailable,
     /// The form's input cannot be stored; the text says why.
@@ -69,6 +71,9 @@ impl fmt::Display for StoreError {
                 .write_str("This store file is older than the one last opened on this computer."),
             Self::StoreKeyChanged => formatter.write_str(
                 "This copy uses a different store key from the one last used on this computer. If you rotated the key on another computer and trust this copy, choose Open Anyway.",
+            ),
+            Self::RestoredPasswordFailed => formatter.write_str(
+                "The previous copy was restored, but SSHable could not set the new password. The store is locked. Try the recovery key again.",
             ),
             Self::SeenUnavailable => formatter.write_str(
                 "SSHable could not read seen.json to check whether this copy is current. Choose Open Anyway only if you trust this copy.",

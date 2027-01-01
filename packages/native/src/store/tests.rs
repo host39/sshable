@@ -1161,3 +1161,122 @@ fn only_connection_identity_changes_require_replacing_the_live_master() {
         Ok(HostEdit::Reconnect)
     ));
 }
+
+#[test]
+fn previous_copy_restores_after_authentication_without_losing_damaged_bytes() {
+    for (name, bytes) in [
+        ("empty-recovery", Some(&b""[..])),
+        ("truncated-recovery", Some(&b"{\"vault\":"[..])),
+        ("invalid-body-recovery", None),
+    ] {
+        let scratch = Scratch::new(name);
+        let mut store = scratch.create();
+        store.save(homelab()).expect("first host saved");
+        store
+            .save(Body::default())
+            .expect("previous copy with host");
+        drop(store);
+        let damage = bytes.map_or_else(
+            || {
+                let mut file = StoreFile::parse(&fs::read(scratch.store()).expect("primary"))
+                    .expect("valid store structure");
+                let mut body = encoding::decode(&file.body, "body").expect("encoded body");
+                body[40] ^= 1;
+                file.body = encoding::encode(&body);
+                encode(&file).expect("file with damaged body")
+            },
+            <[u8]>::to_vec,
+        );
+        fs::write(scratch.store(), &damage).expect("primary damaged");
+
+        let before = fs::read(sibling(&scratch.store(), ".previous")).expect("previous file");
+        let mut store = if bytes.is_none() {
+            let mut store = scratch.open();
+            assert!(matches!(store.unlock(PASSWORD), Err(StoreError::Damaged)));
+            let previous = store
+                .prepare_previous()
+                .expect("prepare previous from locked store");
+            store.select_previous(previous);
+            store
+        } else {
+            Store::open_previous(&scratch.store(), scratch.seen(), CHEAP)
+                .expect("select previous copy")
+        };
+        assert!(store.using_previous());
+        assert!(matches!(
+            store.unlock(OTHER),
+            Err(StoreError::WrongPassword)
+        ));
+        assert_eq!(fs::read(scratch.store()).expect("still damaged"), damage);
+        assert_eq!(store.preserved_path(), None);
+
+        store.unlock(PASSWORD).expect("authenticated restoration");
+        assert_eq!(fs::read(scratch.store()).expect("restored"), before);
+        assert_eq!(
+            fs::read(store.preserved_path().expect("archive")).expect("damaged bytes"),
+            damage
+        );
+        assert_eq!(store.body().expect("open").hosts[0].name, "nas-garage");
+        assert!(!store.using_previous());
+    }
+}
+
+#[test]
+fn selecting_previous_refuses_a_primary_repaired_since_it_was_read() {
+    let scratch = Scratch::new("repair-before-selection");
+    let mut store = scratch.create();
+    store.save(homelab()).expect("previous fixture");
+    let healthy = fs::read(scratch.store()).expect("healthy primary");
+    drop(store);
+    let mut invalid = StoreFile::parse(&healthy).expect("current format");
+    let mut body = encoding::decode(&invalid.body, "body").expect("body");
+    body[40] ^= 1;
+    invalid.body = encoding::encode(&body);
+    fs::write(scratch.store(), encode(&invalid).expect("invalid body")).expect("replaced");
+    let mut store = scratch.open();
+    assert!(matches!(store.unlock(PASSWORD), Err(StoreError::Damaged)));
+
+    fs::write(scratch.store(), &healthy).expect("repaired by another program");
+    assert!(matches!(store.prepare_previous(), Err(StoreError::Changed)));
+    assert_eq!(
+        fs::read(scratch.store()).expect("repaired file kept"),
+        healthy
+    );
+    assert!(!store.using_previous());
+    store
+        .unlock(PASSWORD)
+        .expect("retry confirms the repaired file");
+}
+
+#[test]
+fn a_restored_copy_keeps_its_history_if_the_new_password_write_fails() {
+    let scratch = Scratch::new("restore-password-write");
+    let mut store = scratch.create();
+    let key = store
+        .new_recovery_key(Some(PASSWORD))
+        .expect("recovery key");
+    store.save(homelab()).expect("previous copy");
+    drop(store);
+    fs::write(scratch.store(), b"{").expect("primary damaged");
+    let blocked = sibling(&scratch.store(), ".previous.new");
+    fs::create_dir(&blocked).expect("prevent password commit");
+    let mut store =
+        Store::open_previous(&scratch.store(), scratch.seen(), CHEAP).expect("previous selected");
+    assert!(matches!(
+        store.recover(&key, OTHER),
+        Err(StoreError::RestoredPasswordFailed)
+    ));
+    assert!(store.is_locked());
+    assert!(!store.using_previous());
+    assert_eq!(
+        fs::read(store.preserved_path().expect("archive")).expect("damaged bytes"),
+        b"{"
+    );
+
+    fs::remove_dir(blocked).expect("prevented write cleared");
+    store
+        .recover(&key, OTHER)
+        .expect("recovery retries without resetting history");
+    store.lock();
+    store.unlock(OTHER).expect("new password saved");
+}

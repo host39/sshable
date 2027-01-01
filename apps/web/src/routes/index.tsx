@@ -1,6 +1,7 @@
 import "@web/assets/styles/main.css";
 import { CreateStore } from "@web/components/Store/CreateStore";
 import { HostAsk } from "@web/components/Store/HostAsk";
+import { PreviousStore } from "@web/components/Store/PreviousStore";
 import { StoreProblem } from "@web/components/Store/StoreProblem";
 import { UnlockStore } from "@web/components/Store/UnlockStore";
 import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
@@ -30,7 +31,7 @@ export function AppRouter() {
       />
     );
   }
-  const notices = [status.settingsProblem, status.seenWarning]
+  const notices = [status.settingsProblem, status.seenWarning, status.recoveredCopyNotice]
     .filter((notice) => Boolean(notice))
     .map((notice) => (
       <p key={notice} role="alert" className="panel text-sm wrap-anywhere">
@@ -41,7 +42,11 @@ export function AppRouter() {
     return (
       <>
         {notices}
-        <CreateStore problem={status.problem} />
+        {status.previousCopy && <PreviousStore copy={status.previousCopy} />}
+        <CreateStore
+          problem={status.problem}
+          allowCreate={!status.problem && !status.previousCopy}
+        />
       </>
     );
   }
@@ -49,7 +54,7 @@ export function AppRouter() {
     return (
       <>
         {notices}
-        <UnlockStore />
+        <UnlockStore key={status.usingPreviousCopy ? "previous" : "current"} />
       </>
     );
   }
