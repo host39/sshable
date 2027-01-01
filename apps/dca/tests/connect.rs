@@ -946,6 +946,61 @@ fn a_security_key_no_one_touches() {
     assert_eq!(connections.ask(), None);
 }
 
+/// Lock cancels a touch request in both sign-in paths and allows a fresh attempt on unlock.
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn locking_cancels_a_pending_security_key_sign_in_and_test() {
+    let scratch = Scratch::new("sk-lock");
+    let (device, plugged, host, key) = security_key(false);
+    device.attend(false);
+    let connections = scratch.touchable(
+        &[&host],
+        std::slice::from_ref(&key),
+        Arc::default(),
+        plugged,
+    );
+    let control = scratch.control();
+    std::thread::scope(|scope| {
+        let testing = scope.spawn(|| {
+            connections.test(Login::new(&host, std::slice::from_ref(&key)).expect("login"))
+        });
+        asked(&connections, false);
+        connections.pause();
+        connections.wait_for_sign_ins();
+        assert!(testing.join().expect("no panic").is_err());
+        assert_eq!(connections.ask(), None);
+    });
+    assert!(matches!(
+        connections.test(Login::new(&host, std::slice::from_ref(&key)).expect("login")),
+        Err(ConnectError::Locked)
+    ));
+    connections.resume(&control);
+    std::thread::scope(|scope| {
+        let enabling = scope.spawn(|| connections.enable(&host.id, &control));
+        asked(&connections, false);
+        connections.pause();
+        connections.wait_for_sign_ins();
+        assert!(matches!(
+            enabling.join().expect("no panic"),
+            Err(ConnectError::Cancelled)
+        ));
+        assert_eq!(connections.ask(), None);
+    });
+    assert_eq!(connections.state(&host.id), Some(State::Locked));
+
+    device.attend(true);
+    connections.resume(&control);
+    assert!(until(Duration::from_secs(15), || {
+        connections.state(&host.id) == Some(State::Connected)
+    }));
+    connections.pause();
+    connections.wait_for_sign_ins();
+    assert_eq!(
+        terminal(&control, &host.user).as_deref(),
+        Some("sshable-sk")
+    );
+}
+
 /// Writes the fixture `scripts/tests/sshd.sh` installs, when the software key changes.
 #[test]
 fn the_security_key_fixture_is_current() {

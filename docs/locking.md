@@ -8,7 +8,7 @@ The store locks on its own before the machine sleeps, when the screen locks and 
 
 | Trigger | Linux |
 | --- | --- |
-| Sleep | logind `PrepareForSleep` on the system bus. SSHable holds a delay inhibitor and releases it only after the store locked, so the lock happens before memory is written to disk for hibernation |
+| Sleep | logind `PrepareForSleep` on the system bus. SSHable holds a delay inhibitor and releases it only after the store locked, so the store lock runs before hibernation where logind grants the delay |
 | Screen lock | The logind session's `LockedHint` turning true (GNOME and KDE set it), and the session's `Lock` signal (`loginctl lock-session`) |
 | Idle | The session's idle time, read every 15 seconds: GNOME's Mutter idle monitor, else `org.freedesktop.ScreenSaver.GetSessionIdleTime` (KDE and others), else the logind session's `IdleHint`. The store locks once when it reaches `idleLockMinutes` and again only after the person came back |
 
@@ -20,7 +20,7 @@ The store locks on its own before the machine sleeps, when the screen locks and 
 
 On Linux the session is the logind session SSHable runs in, or the user's display session when SSHable was started outside one, such as by a user service.
 
-`idleLockMinutes` in `settings.json` sets the idle timeout: 15 by default, 0 never locks on idle. Each trigger calls `Store::lock`; what enabled connections do then follows `whileLocked` (#14). The app (#19) passes `App::lock` in and reads the idle timeout at each poll, so a change in Settings applies at once. Locking also cancels a [security key](security-keys.md) that still waits for a touch.
+`idleLockMinutes` in `settings.json` sets the idle timeout: 15 by default, 0 never locks on idle. Each trigger calls `Store::lock`; what enabled connections do then follows `whileLocked` (#14). The app (#19) passes `App::lock` in and reads the idle timeout at each poll, so a change in Settings applies at once. Locking cancels sign-ins, including Test Connection and [security key](security-keys.md) prompts, and clears quick secrets from the clipboard. SSHable waits up to two seconds for cancelled sign-ins and store security key requests to finish. A blocked OS or hardware operation can take longer, in which case SSHable logs `native.connection.cancel-timeout` and finishes locking.
 
 ## Linux Desktop Status
 

@@ -546,7 +546,7 @@ fn the_recovery_key_opens_the_store_and_sets_a_new_password() {
     let scratch = Scratch::new("recovery");
     let app = scratch.app();
     app.create(PASSWORD).expect("created");
-    app.add_host(form("router")).expect("host");
+    let id = app.add_host(form("router")).expect("host");
     assert!(!app.status().recovery_key, "none unless asked for");
     let first = app.new_recovery_key(Some(PASSWORD)).expect("made");
     let second = app.new_recovery_key(Some(PASSWORD)).expect("made again");
@@ -562,6 +562,13 @@ fn the_recovery_key_opens_the_store_and_sets_a_new_password() {
     app.recover(&second.to_lowercase(), NEW, false)
         .expect("recovered");
     assert_eq!(app.status().hosts.len(), 1);
+    let failure = app
+        .test(Some(&id), form("router"))
+        .expect_err("no host key in the draft");
+    assert!(
+        failure.message.contains("No host key is pinned"),
+        "{failure}"
+    );
     app.lock();
     assert!(app.unlock(PASSWORD, false).is_err());
     app.unlock(NEW, false).expect("the new password");

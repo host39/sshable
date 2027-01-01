@@ -33,6 +33,7 @@ const PIN_PROMPT: &str = "Enter PIN for ";
 
 /// The secrets one master may be given, wiped when its sign-in ends.
 pub(crate) struct Session {
+    pub cancel: Arc<AtomicBool>,
     pub password: Option<Zeroizing<String>>,
     pub totp: Option<Zeroizing<Totp>>,
     pub pin: Option<Zeroizing<String>>,
@@ -191,6 +192,9 @@ impl Shared {
 
 impl Session {
     fn answer(&mut self, kind: &str, prompt: &str) -> Option<Zeroizing<String>> {
+        if self.cancel.load(Ordering::Acquire) {
+            return None;
+        }
         if kind == "known" {
             let mut lines = Zeroizing::new(String::new());
             for key in &self.host_keys {
@@ -289,6 +293,7 @@ mod tests {
 
     fn session() -> Session {
         Session {
+            cancel: Arc::default(),
             password: Some(Zeroizing::new("hunter2".to_owned())),
             totp: Some(Zeroizing::new(
                 Totp::parse("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").expect("totp"),
