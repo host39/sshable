@@ -594,9 +594,9 @@ impl App {
         form: HostForm,
         store_password: Option<&str>,
     ) -> Result<(), Failure> {
-        let input = form.input();
         let mut store = self.unlocked()?;
-        let edit = store.edit_host_with_password(id, &input, store_password)?;
+        let proof = self.host_key_proof(&store, Some(id), &form, store_password)?;
+        let edit = store.edit_host_confirmed(id, &form.input(), proof)?;
         match edit {
             HostEdit::Reconnect => self.connections.replace_host(id),
             HostEdit::Retry => self.connections.check_host(id),
@@ -655,9 +655,9 @@ impl App {
         store_password: Option<&str>,
     ) -> Result<(), Failure> {
         self.connections.test_from(|| {
-            let input = form.input();
             let store = self.unlocked()?;
-            let host = store.draft_host(id, &input, store_password)?;
+            let proof = self.host_key_proof(&store, id, &form, store_password)?;
+            let host = store.draft_host(id, &form.input(), proof)?;
             Ok(Login::new(&host, &store.body()?.keys)?)
         })
     }

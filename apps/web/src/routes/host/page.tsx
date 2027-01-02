@@ -3,6 +3,7 @@ import {
   failureText,
   type HostForm,
   type HostKey,
+  type HostKeyScope,
   type HostView,
   type KeyView,
   type SecretChange,
@@ -16,6 +17,7 @@ import {
 } from "@web/components/Hosts/QuickSecrets";
 import { SecretField } from "@web/components/Hosts/SecretField";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { CredentialConfirmation } from "@web/components/Store/CredentialConfirmation";
 import KeysPage from "@web/routes/keys/page";
 import path from "@web/routes/path";
 import { useStatus } from "@web/status/StatusProvider";
@@ -83,13 +85,12 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<Note | null>(null);
   const [storePassword, setStorePassword] = useState("");
+  const [verifiedScope, setVerifiedScope] = useState<string | null>(null);
   const [managingKeys, setManagingKeys] = useState(false);
   const keys = status?.keys ?? [];
   // The chosen key can be removed on the Keys page.
   const chosenKey = keys.find((item) => item.id === key)?.id ?? null;
   const title = host ? "Edit Host" : "Add Host";
-  const needsConfirmation = needsHostKeyConfirmation(host, pinned, password, totp, chosenKey);
-
   const form = (): HostForm => ({
     name: name.trim(),
     address: address.trim(),
@@ -101,6 +102,9 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
     secrets: secretForms(secrets),
     hostKeys: pinned.map((item) => item.key),
   });
+
+  const scope = getHostKeyScope(host, pinned, form());
+  const scopeKey = JSON.stringify(scope);
 
   const run = async (label: string, action: () => Promise<void>) => {
     setBusy(label);
@@ -118,8 +122,9 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
     event.preventDefault();
     run("save", async () => {
       if (host) {
-        const confirmation = needsConfirmation ? storePassword || null : null;
+        const confirmation = scope ? storePassword || null : null;
         setStorePassword("");
+        setVerifiedScope(null);
         await api.editHost(host.id, form(), confirmation);
       } else {
         await api.addHost(form());
@@ -131,8 +136,9 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
 
   const test = () =>
     run("test", async () => {
-      const confirmation = needsConfirmation ? storePassword || null : null;
+      const confirmation = scope ? storePassword || null : null;
       setStorePassword("");
+      setVerifiedScope(null);
       await api.testHost(host?.id ?? null, form(), confirmation);
       setNote({ text: "The connection works.", error: false });
     });
@@ -152,7 +158,7 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
           Cancel
         </Link>
       </header>
-      <form onSubmit={save} className="flex flex-col gap-3">
+      <form id="host-details-form" onSubmit={save} className="flex flex-col gap-3">
         {host && (
           <p className="hint">
             Changing the address, port, or user, or removing a trusted host key, closes the current
@@ -232,13 +238,6 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
           />
         </div>
 
-        {needsConfirmation && (
-          <HostKeyConfirmation
-            hasPassword={status?.password ?? false}
-            password={storePassword}
-            onChange={setStorePassword}
-          />
-        )}
         <QuickSecrets secrets={secrets} onChange={setSecrets} />
 
         <HostKeys
@@ -249,20 +248,37 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
           busy={busy !== null}
         />
 
-        {note && (
-          <p role={note.error ? "alert" : "status"} className={note.error ? "error-text" : "hint"}>
-            {note.text}
-          </p>
-        )}
-        <div className="flex justify-end gap-2">
-          <Button variant="white" disabled={busy !== null} onClick={test}>
-            {busy === "test" ? "Testing" : "Test Connection"}
-          </Button>
-          <Button type="submit" disabled={busy !== null}>
-            {busy === "save" ? "Saving" : "Save"}
-          </Button>
-        </div>
+        <HostKeyConfirmation
+          scope={scope}
+          hasPassword={Boolean(status?.password)}
+          password={storePassword}
+          onChange={setStorePassword}
+        />
       </form>
+
+      <HostKeySecurityConfirmation
+        scope={scope}
+        scopeKey={scopeKey}
+        hasSecurityKey={Boolean(status?.securityKeys.length)}
+        verified={scopeKey === verifiedScope}
+        onConfirmed={() => {
+          setStorePassword("");
+          setVerifiedScope(scopeKey);
+        }}
+      />
+      {note && (
+        <p role={note.error ? "alert" : "status"} className={note.error ? "error-text" : "hint"}>
+          {note.text}
+        </p>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button variant="white" disabled={busy !== null} onClick={test}>
+          {busy === "test" ? "Testing" : "Test Connection"}
+        </Button>
+        <Button type="submit" form="host-details-form" disabled={busy !== null}>
+          {busy === "save" ? "Saving" : "Save"}
+        </Button>
+      </div>
     </section>
   );
 };
@@ -298,20 +314,27 @@ const KeyField: FC<KeyFieldProps> = ({ keys, value, onChange, onManage }) => (
   </>
 );
 
+function getHostKeyScope(host: HostView | undefined, pinned: HostKey[], form: HostForm) {
+  if (!host || !needsHostKeyConfirmation(host, pinned, form.password, form.totp, form.key)) {
+    return null;
+  }
+  return {
+    id: host.id,
+    address: form.address,
+    port: form.port,
+    user: form.user,
+    hostKeys: form.hostKeys,
+  };
+}
+
 const HostKeyConfirmation: FC<{
+  scope: HostKeyScope | null;
   hasPassword: boolean;
   password: string;
   onChange: (password: string) => void;
-}> = ({ hasPassword, password, onChange }) => {
-  if (!hasPassword) {
-    return (
-      <p className="panel text-sm">
-        Re-enter the sign-in secrets you want to keep. Clear the SSH key or choose a different one
-        before trusting the new host key.
-      </p>
-    );
-  }
-  return (
+}> = ({ scope, hasPassword, password, onChange }) =>
+  scope &&
+  hasPassword && (
     <div className="panel">
       <label className="field-label">
         Store Password
@@ -323,10 +346,32 @@ const HostKeyConfirmation: FC<{
           onChange={(event) => onChange(event.target.value)}
         />
       </label>
-      <p className="hint">Confirm to use the stored sign-in credentials with a new host key.</p>
+      <p className="hint">Confirm to use the saved sign-in credentials with the new host key.</p>
     </div>
   );
-};
+
+const HostKeySecurityConfirmation: FC<{
+  scope: HostKeyScope | null;
+  scopeKey: string;
+  hasSecurityKey: boolean;
+  verified: boolean;
+  onConfirmed: () => void;
+}> = ({ scope, scopeKey, hasSecurityKey, verified, onConfirmed }) =>
+  scope &&
+  hasSecurityKey && (
+    <div className="panel">
+      {verified ? (
+        <p role="status">Security key verified. Test or save this host.</p>
+      ) : (
+        <CredentialConfirmation
+          key={scopeKey}
+          change={{ trustHostKeys: scope }}
+          label="Confirm with Security Key"
+          onConfirmed={onConfirmed}
+        />
+      )}
+    </div>
+  );
 
 type HostKeysProps = {
   address: string;

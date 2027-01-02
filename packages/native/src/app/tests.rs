@@ -243,6 +243,87 @@ fn changing_trust_in_a_passwordless_store_requires_new_login_input() {
 }
 
 #[test]
+fn an_enrolled_key_approves_only_one_host_and_host_key_set() {
+    const HOST_KEY: &str = include_str!("../../tests/fixtures/security-keys.pub");
+    for passwordless in [false, true] {
+        let scratch = Scratch::new("hardware-host-trust");
+        let app = scratch.app();
+        app.create(PASSWORD).expect("created");
+        for name in ["Desk", "Spare"] {
+            scratch.2.unplug_all();
+            let device = SoftwareKey::new(Some(PIN));
+            scratch.2.plug(&device);
+            app.add_security_key(name, Some(PASSWORD), Some(PIN), None)
+                .expect("enrolled");
+        }
+        if passwordless {
+            app.remove_password(PASSWORD).expect("passwordless store");
+        }
+        let id = app.add_host(form("router")).expect("saved router");
+        let other = app.add_host(form("other")).expect("saved other host");
+        let draft = || HostForm {
+            host_keys: vec![HOST_KEY.lines().next().expect("fixture key").to_owned()],
+            password: SecretChange::Keep,
+            ..form("router")
+        };
+
+        assert!(app.edit_host(&id, draft()).is_err());
+        let confirm = || {
+            let change = CredentialChange::TrustHostKeys(
+                crate::app::authorization::HostKeyScope::new(&id, &draft()),
+            );
+            app.authorize_store_change(change, Some(PIN), None)
+                .expect("existing security key confirmed");
+        };
+        confirm();
+        assert!(app.edit_host(&other, draft()).is_err());
+        assert!(
+            app.edit_host(
+                &id,
+                HostForm {
+                    port: 2222,
+                    ..draft()
+                }
+            )
+            .is_err()
+        );
+
+        app.lock();
+        app.unlock_with_key(Some(PIN), false, None)
+            .expect("unlocked");
+        assert!(
+            app.edit_host(&id, draft()).is_err(),
+            "lock revoked the approval"
+        );
+
+        confirm();
+        {
+            let store = app.unlocked().expect("open store");
+            let form = draft();
+            let proof = app
+                .host_key_proof(&store, Some(&id), &form, None)
+                .expect("test proof");
+            store
+                .draft_host(Some(&id), &form.input(), proof)
+                .expect("test may use saved credentials");
+        }
+        assert!(
+            app.edit_host(&id, draft()).is_err(),
+            "testing used the approval"
+        );
+        confirm();
+        app.edit_host(&id, draft()).expect("confirmed save");
+        let status = app.status();
+        let host = status
+            .hosts
+            .iter()
+            .find(|host| host.id == id)
+            .expect("router");
+        assert_eq!(host.host_keys.len(), 1);
+    }
+}
+
+#[test]
 fn generated_keys_come_back_with_their_public_key() {
     let scratch = Scratch::new("keys");
     let app = scratch.app();
