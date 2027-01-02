@@ -463,6 +463,10 @@ impl Connections {
         self.shared.asks.answer(pin);
     }
 
+    pub(crate) fn choose_key(&self, id: String) {
+        self.shared.asks.choose(id);
+    }
+
     /// Stops the sign-in that waits for the security key.
     pub fn refuse(&self) {
         self.shared.asks.cancel();

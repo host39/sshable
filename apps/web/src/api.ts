@@ -40,7 +40,9 @@ export type KeyView = {
 };
 
 /** A host whose sign-in waits for its security key: for a touch, or for the PIN `pin` explains. */
-export type Ask = { name: string; pin: string | null };
+export type KeyChoice = { id: string; label: string };
+
+export type Ask = { name: string; pin: string | null; choices: KeyChoice[] };
 
 /** An SSH key on a connected security key. */
 export type FoundKey = { application: string; user: string; fingerprint: string };
@@ -113,7 +115,11 @@ export type PickerView = {
 };
 
 /** A failed command: `rollback` when Open Anyway may help, `pin` when a security key wants its PIN. */
-export type Failure = { kind: "rollback" | "pin" | "error"; message: string };
+export type Failure = {
+  kind: "rollback" | "pin" | "error" | "choose-key";
+  message: string;
+  device?: string;
+};
 
 /** The person-facing text of a failed command. */
 export function failureText(error: unknown): string {
@@ -135,6 +141,10 @@ export function isRollback(error: unknown): boolean {
 
 export function wantsPin(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as Failure).kind === "pin";
+}
+
+export function wantsKeyChoice(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as Failure).kind === "choose-key";
 }
 
 /** The form of a saved host with every secret kept, for Test Connection and toggles of fields. */
@@ -165,24 +175,32 @@ export const api = {
   status: () => invoke<Status>("status"),
   createStore: (password: string) => invoke<void>("create_store", { password }),
   unlock: (password: string, anyway = false) => invoke<void>("unlock", { password, anyway }),
-  unlockWithKey: (pin: string | null, anyway = false) =>
-    invoke<void>("unlock_with_key", { pin, anyway }),
-  authorizeStoreChange: (change: CredentialChange, pin: string | null) =>
-    invoke<void>("authorize_store_change", { change, pin }),
-  addSecurityKey: (name: string, password: string | null, pin: string | null) =>
-    invoke<void>("add_security_key", { name, password, pin }),
+  unlockWithKey: (pin: string | null, anyway = false, device: string | null = null) =>
+    invoke<void>("unlock_with_key", { pin, anyway, device }),
+  authorizeStoreChange: (change: CredentialChange, pin: string | null, device: string | null) =>
+    invoke<void>("authorize_store_change", { change, pin, device }),
+  addSecurityKey: (
+    name: string,
+    password: string | null,
+    pin: string | null,
+    device: string | null
+  ) => invoke<void>("add_security_key", { name, password, pin, device }),
   removeSecurityKey: (id: string) => invoke<void>("remove_security_key", { id }),
   cancelRequest: () => invoke<void>("cancel_request"),
   rotateStoreKey: (password: string | null) =>
     invoke<RotationView>("rotate_store_key", { password }),
-  rotateSecurityKey: (pin: string | null) => invoke<RotationView>("rotate_security_key", { pin }),
+  rotateSecurityKey: (pin: string | null, device: string | null) =>
+    invoke<RotationView>("rotate_security_key", { pin, device }),
   newRecoveryKey: (password: string | null) => invoke<string>("new_recovery_key", { password }),
   removeRecoveryKey: () => invoke<void>("remove_recovery_key"),
   recover: (key: string, next: string, anyway: boolean) =>
     invoke<void>("recover", { key, new: next, anyway }),
   answerAsk: (pin: string) => invoke<void>("answer_ask", { pin }),
+  chooseSignInKey: (id: string) => invoke<void>("choose_sign_in_key", { id }),
   refuseAsk: () => invoke<void>("refuse_ask"),
-  findKeys: (pin: string | null) => invoke<FoundKey[]>("find_keys", { pin }),
+  securityKeyChoices: () => invoke<KeyChoice[]>("security_key_choices"),
+  findKeys: (pin: string | null, device: string | null) =>
+    invoke<FoundKey[]>("find_keys", { pin, device }),
   addFoundKey: (name: string, fingerprint: string) =>
     invoke<KeyView>("add_found_key", { name, fingerprint }),
   lock: () => invoke<void>("lock"),

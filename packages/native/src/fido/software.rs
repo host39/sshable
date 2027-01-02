@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -135,18 +136,28 @@ impl Pair {
 
 /// The keys plugged in, shared with the test that plugs them.
 #[derive(Clone, Default)]
-pub struct SoftwareKeys(Arc<Mutex<Vec<SoftwareKey>>>);
+pub struct SoftwareKeys(Arc<Mutex<Vec<PluggedKey>>>);
+
+struct PluggedKey {
+    key: SoftwareKey,
+    connected: Arc<AtomicBool>,
+}
 
 impl SoftwareKeys {
     pub fn plug(&self, key: &SoftwareKey) {
-        self.keys().push(key.clone());
+        self.keys().push(PluggedKey {
+            key: key.clone(),
+            connected: Arc::new(AtomicBool::new(true)),
+        });
     }
 
     pub fn unplug_all(&self) {
-        self.keys().clear();
+        for key in self.keys().drain(..) {
+            key.connected.store(false, Ordering::Release);
+        }
     }
 
-    fn keys(&self) -> MutexGuard<'_, Vec<SoftwareKey>> {
+    fn keys(&self) -> MutexGuard<'_, Vec<PluggedKey>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -156,7 +167,7 @@ impl Finder for SoftwareKeys {
         Ok(self
             .keys()
             .iter()
-            .map(|key| Box::new(key.connect()) as Box<dyn Reports>)
+            .map(|key| Box::new(key.key.transport(Arc::clone(&key.connected))) as Box<dyn Reports>)
             .collect())
     }
 }
@@ -242,8 +253,13 @@ impl SoftwareKey {
 
     /// The key's side of a connection.
     pub fn connect(&self) -> impl Reports + use<> {
+        self.transport(Arc::new(AtomicBool::new(true)))
+    }
+
+    fn transport(&self, connected: Arc<AtomicBool>) -> Connection {
         Connection {
             key: self.clone(),
+            connected,
             incoming: Vec::new(),
             expected: 0,
             channel: [0; 4],
@@ -259,6 +275,7 @@ impl SoftwareKey {
 
 struct Connection {
     key: SoftwareKey,
+    connected: Arc<AtomicBool>,
     incoming: Vec<u8>,
     expected: usize,
     channel: [u8; 4],
@@ -269,6 +286,9 @@ struct Connection {
 
 impl Reports for Connection {
     fn send(&mut self, report: &[u8; REPORT]) -> io::Result<()> {
+        if !self.connected.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
         self.channel.copy_from_slice(&report[..4]);
         if report[4] & START == 0 {
             let part = (self.expected - self.incoming.len()).min(NEXT);
@@ -317,6 +337,9 @@ impl Reports for Connection {
     }
 
     fn receive(&mut self, timeout: Duration) -> io::Result<Option<[u8; REPORT]>> {
+        if !self.connected.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
         if self.outgoing.is_empty() {
             std::thread::sleep(timeout);
         }

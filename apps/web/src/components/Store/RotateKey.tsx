@@ -52,7 +52,7 @@ export const RotateKey: FC = () => {
             and remove it first.
           </p>
           <KeyRequest
-            request={async (pin) => advance(await api.rotateSecurityKey(pin))}
+            request={async (pin, device) => advance(await api.rotateSecurityKey(pin, device))}
             label="Use Connected Key"
             touch="Touch your security key when it blinks."
           />

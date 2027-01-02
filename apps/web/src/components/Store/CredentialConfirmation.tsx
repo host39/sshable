@@ -7,8 +7,8 @@ export const CredentialConfirmation: FC<{
   onConfirmed: () => void;
 }> = ({ change, onConfirmed }) => (
   <KeyRequest
-    request={async (pin) => {
-      await api.authorizeStoreChange(change, pin);
+    request={async (pin, device) => {
+      await api.authorizeStoreChange(change, pin, device);
       onConfirmed();
     }}
     label="Verify an Existing Security Key"

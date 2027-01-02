@@ -9,6 +9,8 @@ pub enum FidoError {
     Missing,
     /// More than one key is connected where one has to be picked.
     Several,
+    /// The selected USB device is no longer reachable through its original handle.
+    SelectionLost,
     /// None of the connected keys holds the credential.
     Unknown,
     /// The key already holds a credential of this store.
@@ -19,6 +21,8 @@ pub enum FidoError {
     Unlisted,
     /// The key asks for its PIN.
     PinNeeded,
+    /// An automatically matched device asks for its PIN through this offer.
+    PinOn(String),
     /// The PIN is wrong; how many tries are left before the key blocks it, when the key says.
     WrongPin(Option<u8>),
     /// Three wrong PINs in a row: the key waits to be plugged in again.
@@ -67,11 +71,12 @@ impl FidoError {
         match self {
             Self::Missing => "missing",
             Self::Several => "several",
+            Self::SelectionLost => "selection-lost",
             Self::Unknown => "unknown",
             Self::Registered => "registered",
             Self::Unsupported => "unsupported",
             Self::Unlisted => "unlisted",
-            Self::PinNeeded => "pin-needed",
+            Self::PinNeeded | Self::PinOn(_) => "pin-needed",
             Self::WrongPin(_) => "wrong-pin",
             Self::Replug => "replug",
             Self::Blocked => "blocked",
@@ -85,9 +90,16 @@ impl FidoError {
         }
     }
 
+    pub(crate) fn pin_device(&self) -> Option<&str> {
+        match self {
+            Self::PinOn(id) => Some(id),
+            _ => None,
+        }
+    }
+
     /// Whether the window should ask for the PIN and try again.
     pub fn wants_pin(&self) -> bool {
-        matches!(self, Self::PinNeeded | Self::WrongPin(_))
+        matches!(self, Self::PinNeeded | Self::PinOn(_) | Self::WrongPin(_))
     }
 }
 
@@ -95,8 +107,9 @@ impl fmt::Display for FidoError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Missing => formatter.write_str("No security key is connected. Plug it in and try again."),
-            Self::Several => formatter.write_str(
-                "More than one security key is connected. Leave only the one to use plugged in.",
+            Self::Several => formatter.write_str("Choose a connected security key."),
+            Self::SelectionLost => formatter.write_str(
+                "The selected security key disconnected. Choose a connected key again.",
             ),
             Self::Unknown => formatter.write_str("The connected security key is not registered here."),
             Self::Registered => formatter.write_str("This security key is already registered."),
@@ -106,7 +119,7 @@ impl fmt::Display for FidoError {
             Self::Unlisted => formatter.write_str(
                 "This security key cannot list its SSH keys. Import the id_*_sk file instead.",
             ),
-            Self::PinNeeded => formatter.write_str("Enter the security key's PIN."),
+            Self::PinNeeded | Self::PinOn(_) => formatter.write_str("Enter the security key's PIN."),
             Self::WrongPin(Some(left)) => write!(
                 formatter,
                 "That is not the security key's PIN. Tries left before the key blocks it: {left}."
@@ -139,6 +152,9 @@ impl std::error::Error for FidoError {}
 
 impl From<io::Error> for FidoError {
     fn from(error: io::Error) -> Self {
+        if error.kind() == io::ErrorKind::NotConnected {
+            return Self::SelectionLost;
+        }
         Self::Io(error)
     }
 }

@@ -60,7 +60,20 @@ impl Finder for Hid {
         let mut refused = None;
         for node in self.nodes()? {
             match Node::open(&node) {
-                Ok(node) => found.push(Box::new(node)),
+                Ok(file) => {
+                    let label = node
+                        .file_name()
+                        .and_then(|name| {
+                            fs::read_to_string(self.class.join(name).join("device/uevent")).ok()
+                        })
+                        .and_then(|data| {
+                            data.lines()
+                                .find_map(|line| line.strip_prefix("HID_NAME="))
+                                .map(str::to_owned)
+                        })
+                        .unwrap_or_else(|| "Security key".to_owned());
+                    found.push(Box::new(Node(file, label)));
+                }
                 Err(error) => {
                     tracing::warn!(error = %error, "native.fido.device.open-failed");
                     refused = Some(error);
@@ -80,15 +93,19 @@ impl Finder for Hid {
     }
 }
 
-struct Node(File);
+struct Node(File, String);
 
 impl Node {
-    fn open(path: &Path) -> io::Result<Self> {
-        Ok(Self(OpenOptions::new().read(true).write(true).open(path)?))
+    fn open(path: &Path) -> io::Result<File> {
+        OpenOptions::new().read(true).write(true).open(path)
     }
 }
 
 impl Reports for Node {
+    fn label(&self) -> &str {
+        &self.1
+    }
+
     fn send(&mut self, report: &[u8; REPORT]) -> io::Result<()> {
         // The kernel wants the report number first; FIDO devices use none, which is 0.
         let mut numbered = [0u8; REPORT + 1];

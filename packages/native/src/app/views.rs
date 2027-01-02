@@ -74,6 +74,7 @@ impl From<(i64, Option<u64>)> for PreviousCopy {
 pub struct AskView {
     pub name: String,
     pub pin: Option<String>,
+    pub(crate) choices: Vec<crate::fido::KeyChoice>,
 }
 
 impl From<Ask> for AskView {
@@ -81,6 +82,7 @@ impl From<Ask> for AskView {
         Self {
             name: ask.name,
             pin: ask.pin,
+            choices: ask.choices,
         }
     }
 }
@@ -580,6 +582,8 @@ impl Glance {
 pub struct Failure {
     pub kind: &'static str,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 impl Failure {
@@ -587,6 +591,7 @@ impl Failure {
         Self {
             kind: "error",
             message: message.into(),
+            device: None,
         }
     }
 }
@@ -611,6 +616,7 @@ impl From<StoreError> for Failure {
                 "error"
             },
             message: error.to_string(),
+            device: None,
         }
     }
 }
@@ -618,8 +624,13 @@ impl From<StoreError> for Failure {
 impl From<FidoError> for Failure {
     fn from(error: FidoError) -> Self {
         Self {
-            kind: if error.wants_pin() { "pin" } else { "error" },
+            kind: match error {
+                FidoError::Several | FidoError::SelectionLost => "choose-key",
+                _ if error.wants_pin() => "pin",
+                _ => "error",
+            },
             message: error.to_string(),
+            device: error.pin_device().map(str::to_owned),
         }
     }
 }

@@ -42,7 +42,9 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         remove_recovery_key,
         recover,
         answer_ask,
+        choose_sign_in_key,
         refuse_ask,
+        security_key_choices,
         find_keys,
         add_found_key,
         add_host,
@@ -171,10 +173,15 @@ async fn unlock_with_key(
     handle: AppHandle,
     pin: Option<String>,
     anyway: bool,
+    device: Option<String>,
 ) -> Result<(), Failure> {
     let pin = pin.map(zeroize::Zeroizing::new);
     resume(handle, move |app| {
-        app.unlock_with_key(pin.as_ref().map(|pin| pin.as_str()), anyway)
+        app.unlock_with_key(
+            pin.as_ref().map(|pin| pin.as_str()),
+            anyway,
+            device.as_deref(),
+        )
     })
     .await
 }
@@ -202,10 +209,15 @@ async fn authorize_store_change(
     handle: AppHandle,
     change: CredentialChange,
     pin: Option<String>,
+    device: Option<String>,
 ) -> Result<(), Failure> {
     let pin = pin.map(zeroize::Zeroizing::new);
     run(handle, move |app| {
-        app.authorize_store_change(change, pin.as_ref().map(|value| value.as_str()))
+        app.authorize_store_change(
+            change,
+            pin.as_ref().map(|value| value.as_str()),
+            device.as_deref(),
+        )
     })
     .await
 }
@@ -216,6 +228,7 @@ async fn add_security_key(
     name: String,
     password: Option<String>,
     pin: Option<String>,
+    device: Option<String>,
 ) -> Result<(), Failure> {
     let password = password.map(zeroize::Zeroizing::new);
     let pin = pin.map(zeroize::Zeroizing::new);
@@ -224,6 +237,7 @@ async fn add_security_key(
             &name,
             password.as_ref().map(|password| password.as_str()),
             pin.as_ref().map(|pin| pin.as_str()),
+            device.as_deref(),
         )
     })
     .await
@@ -256,10 +270,11 @@ async fn rotate_store_key(
 async fn rotate_security_key(
     handle: AppHandle,
     pin: Option<String>,
+    device: Option<String>,
 ) -> Result<RotationView, Failure> {
     let pin = pin.map(zeroize::Zeroizing::new);
     run(handle, move |app| {
-        app.rotate_key(pin.as_ref().map(|pin| pin.as_str()))
+        app.rotate_key(pin.as_ref().map(|pin| pin.as_str()), device.as_deref())
     })
     .await
 }
@@ -295,16 +310,30 @@ fn answer_ask(handle: AppHandle, pin: String) {
 }
 
 #[tauri::command]
+fn choose_sign_in_key(handle: AppHandle, id: String) {
+    handle.state::<App>().choose_sign_in_key(id);
+}
+
+#[tauri::command]
 fn refuse_ask(handle: AppHandle) {
     handle.state::<App>().refuse_ask();
 }
 
+#[tauri::command]
+async fn security_key_choices(handle: AppHandle) -> Result<Vec<crate::fido::KeyChoice>, Failure> {
+    run(handle, App::security_key_choices).await
+}
+
 /// The SSH keys on the connected security key.
 #[tauri::command]
-async fn find_keys(handle: AppHandle, pin: Option<String>) -> Result<Vec<FoundKey>, Failure> {
+async fn find_keys(
+    handle: AppHandle,
+    pin: Option<String>,
+    device: Option<String>,
+) -> Result<Vec<FoundKey>, Failure> {
     let pin = pin.map(zeroize::Zeroizing::new);
     run(handle, move |app| {
-        app.find_keys(pin.as_ref().map(|pin| pin.as_str()))
+        app.find_keys(pin.as_ref().map(|pin| pin.as_str()), device.as_deref())
     })
     .await
 }

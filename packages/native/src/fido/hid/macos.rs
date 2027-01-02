@@ -53,7 +53,10 @@ fn search() -> Found {
         .filter(|device| u32::from(device.usage_page()) == USAGE_PAGE)
     {
         match device.open_device(&api) {
-            Ok(device) => found.push(Box::new(Device(device))),
+            Ok(opened) => found.push(Box::new(Device(
+                opened,
+                device.product_string().unwrap_or("Security key").to_owned(),
+            ))),
             Err(error) => {
                 tracing::warn!(error = %error, "native.fido.device.open-failed");
                 refused = Some(error);
@@ -66,9 +69,13 @@ fn search() -> Found {
     }
 }
 
-struct Device(HidDevice);
+struct Device(HidDevice, String);
 
 impl Reports for Device {
+    fn label(&self) -> &str {
+        &self.1
+    }
+
     fn send(&mut self, report: &[u8; REPORT]) -> io::Result<()> {
         // The report number comes first; FIDO devices use none, which is 0.
         let mut numbered = [0u8; REPORT + 1];

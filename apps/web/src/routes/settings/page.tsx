@@ -280,9 +280,9 @@ const SecurityKeys: FC = () => {
   const [note, setNote] = useState<Note | null>(null);
   const keys = status?.securityKeys ?? [];
 
-  const add = async (pin: string | null) => {
+  const add = async (pin: string | null, device: string | null) => {
     setNote(null);
-    await api.addSecurityKey(name.trim(), status?.password ? password : null, pin);
+    await api.addSecurityKey(name.trim(), status?.password ? password : null, pin, device);
     setNote({ text: `${name.trim()} now unlocks the store.`, error: false });
     setVerified(false);
     setName("");
