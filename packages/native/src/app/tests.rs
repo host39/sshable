@@ -276,7 +276,29 @@ fn an_enrolled_key_approves_only_one_host_and_host_key_set() {
                 .expect("existing security key confirmed");
         };
         confirm();
-        assert!(app.edit_host(&other, draft()).is_err());
+        let wrong_host = HostForm {
+            name: "other".to_owned(),
+            ..draft()
+        };
+        assert!(
+            app.edit_host(&other, wrong_host)
+                .expect_err("wrong host")
+                .message
+                .contains("security key")
+        );
+        let second = HOST_KEY
+            .lines()
+            .nth(1)
+            .expect("second fixture key")
+            .trim_start_matches("verify-required ");
+        let mut wrong_keys = draft();
+        wrong_keys.host_keys.push(second.to_owned());
+        assert!(
+            app.edit_host(&id, wrong_keys)
+                .expect_err("different keys")
+                .message
+                .contains("security key")
+        );
         assert!(
             app.edit_host(
                 &id,

@@ -10,7 +10,7 @@ Each enabled host keeps an OpenSSH control socket open ([ADR-001](adr/001-connec
 
 One pattern serves every host. A host has no override of its own until a host needs one.
 
-A pattern starts with `/` or `~/` and may use these OpenSSH tokens:
+Use an absolute path, a path starting with `~/`, or a filename such as `%h.socket`. A filename alone is saved under `~/.ssh/sockets/` so every terminal can find the same socket. The pattern accepts these OpenSSH tokens:
 
 | Token | Meaning |
 | --- | --- |
@@ -20,9 +20,14 @@ A pattern starts with `/` or `~/` and may use these OpenSSH tokens:
 | `%p` | Port |
 | `%r` | Remote user |
 | `%u` | Local user |
+| `%d` | Local home directory |
+| `%i` | Local numeric user ID |
+| `%k` | Host key alias or original host name |
+| `%l` | Local host name |
+| `%L` | Local host name without its domain |
 | `%%` | A literal `%` |
 
-The pattern must contain `%C`, or the host (`%h` or `%n`), `%p` and `%r`, so every host gets its own socket. Spaces, quotes, backslashes, `#` and `$` are refused.
+Include a connection token such as `%h`, `%p`, `%r`, or `%C`. SSHable rejects a path that would put two configured hosts on the same socket when the store is open. It also checks for conflicts when starting a connection. Add `%p` or `%r` if hosts share an address. Spaces, quotes, backslashes, `#` and `$` are refused.
 
 ## Terminal Setup
 
@@ -42,5 +47,5 @@ Then connect with the host, port and user stored in SSHable, for example `ssh -p
 - OpenSSH expands the pattern: SSHable asks `ssh -G` with the master's options, so the path always matches what a terminal `ssh` computes.
 - The socket folder is created with mode `0700` when missing. A folder that belongs to another user or that the group or others can write to is refused.
 - Before a master starts, a socket that no master answers on (`ssh -O check`) is removed, such as one left by a crash. Disabling a host or quitting removes its socket after the master stops. Anything at the path that is not a socket is left alone and reported.
-- A Unix socket path holds at most 107 bytes on Linux and 103 on macOS, and the master first listens on the path plus 17 characters. SSHable warns when the expanded path is too long; choose a shorter pattern then, such as `/run/user/<uid>/ssh/%C`.
+- A Unix socket path holds at most 107 bytes on Linux and 103 on macOS, and the master first listens on the path plus 17 characters. SSHable rejects an expanded path that leaves insufficient room for the temporary suffix. Choose a shorter directory or filename.
 - Nothing but the socket is written to the folder: no secret, key or host file.

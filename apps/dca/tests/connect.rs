@@ -289,6 +289,35 @@ fn password_host() {
     enable_and_disable("password", &host, &[]);
 }
 
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn a_short_control_path_reuses_only_its_own_host() {
+    let scratch = Scratch::new("short-path");
+    let control = ControlPath::new(format!("{}/%h.socket", scratch.0.display())).expect("pattern");
+    let first = Host {
+        password: Some(PASSWORD.to_owned()),
+        ..host("sshable-pw")
+    };
+    let second = Host {
+        password: Some(PASSWORD.to_owned()),
+        ..host("sshable-retry")
+    };
+    let connections = scratch.connections(&[&first, &second], &[]);
+
+    connections
+        .enable(&first.id, &control)
+        .expect("first connection");
+    let error = connections
+        .enable(&second.id, &control)
+        .expect_err("conflicting socket");
+    assert!(error.to_string().contains("same control socket"), "{error}");
+    assert_eq!(
+        terminal(&control, &first.user).as_deref(),
+        Some(first.user.as_str())
+    );
+    assert_eq!(connections.state(&first.id), Some(State::Connected));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs scripts/tests/sshd.sh"]
