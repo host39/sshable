@@ -54,6 +54,7 @@ fn homelab() -> Body {
             password: Some("garage door 451".to_owned()),
             totp: None,
             key: None,
+            security_key: None,
             secrets: vec![QuickSecret {
                 id: "secret-1".to_owned(),
                 name: "root password".to_owned(),
@@ -413,6 +414,7 @@ fn a_key_with_a_passphrase_needs_the_right_one() {
     let id = store
         .add_host(&HostInput {
             key: Some(key.clone()),
+            security_key: None,
             ..input("router")
         })
         .expect("added");
@@ -467,12 +469,14 @@ fn a_generated_key_shows_its_public_key_and_every_factor_combines() {
             password: Change::Set(secret("pw")),
             totp: Change::Set(secret(TOTP_SECRET)),
             key: Some(key),
+            security_key: None,
             ..input("bastion")
         })
         .expect("key, password and TOTP");
     store
         .add_host(&HostInput {
             key: Some(token),
+            security_key: None,
             ..input("vault")
         })
         .expect("token");
@@ -480,6 +484,7 @@ fn a_generated_key_shows_its_public_key_and_every_factor_combines() {
     assert!(matches!(
         store.add_host(&HostInput {
             key: Some("missing".to_owned()),
+            security_key: None,
             ..input("lost")
         }),
         Err(StoreError::NotFound)
@@ -490,6 +495,47 @@ fn a_generated_key_shows_its_public_key_and_every_factor_combines() {
         }),
         Err(StoreError::Invalid(_))
     ));
+}
+
+#[test]
+fn a_passkey_is_a_security_key_other_than_the_hosts_key() {
+    let scratch = Scratch::new("passkey");
+    let mut store = scratch.create();
+    let file = store
+        .add_key(&import("laptop", Some(KEY_PASSPHRASE)))
+        .expect("imported");
+    let handle = crate::SoftwareKey::new(None)
+        .ssh_key("ssh:", true, false, 5)
+        .expect("key")
+        .to_openssh(ssh_key::LineEnding::LF)
+        .expect("handle file");
+    let passkey = store
+        .add_key(&KeyInput::Import {
+            name: "token".to_owned(),
+            private: secret(&handle),
+            passphrase: None,
+        })
+        .expect("imported");
+    let host = |key: &str, second: &str| HostInput {
+        key: Some(key.to_owned()),
+        security_key: Some(second.to_owned()),
+        ..input("router")
+    };
+
+    for wrong in [host(&file, &file), host(&passkey, &passkey)] {
+        assert!(matches!(
+            store.add_host(&wrong),
+            Err(StoreError::Invalid(_))
+        ));
+    }
+    let id = store.add_host(&host(&file, &passkey)).expect("added");
+    assert_eq!(
+        store.hosts().expect("listed")[0].security_key.as_deref(),
+        Some(passkey.as_str())
+    );
+    assert!(matches!(store.remove_key(&passkey), Err(StoreError::InUse)));
+    store.remove_host(&id).expect("removed");
+    store.remove_key(&passkey).expect("no longer used");
 }
 
 #[test]

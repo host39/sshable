@@ -193,6 +193,7 @@ pub struct HostView {
     pub password: bool,
     pub totp: bool,
     pub key: Option<String>,
+    pub security_key: Option<String>,
     pub secrets: Vec<SecretView>,
     /// The pinned host keys with their fingerprints: public, and sent back unchanged on edit.
     pub host_keys: Vec<ScanView>,
@@ -229,6 +230,7 @@ impl HostView {
             password: host.password,
             totp: host.totp,
             key: host.key,
+            security_key: host.security_key,
             secrets: host
                 .secrets
                 .into_iter()
@@ -360,6 +362,7 @@ pub struct HostForm {
     /// A base32 secret or an `otpauth://totp/` URI.
     pub totp: SecretChange,
     pub key: Option<String>,
+    pub security_key: Option<String>,
     /// Every quick secret the host keeps; one left out is removed.
     pub secrets: Vec<SecretForm>,
     /// The accepted host keys as OpenSSH public keys.
@@ -393,6 +396,7 @@ impl HostForm {
             password: self.password.change(),
             totp: self.totp.change(),
             key: self.key,
+            security_key: self.security_key,
             secrets: self
                 .secrets
                 .into_iter()

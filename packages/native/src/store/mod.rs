@@ -812,6 +812,7 @@ impl Store {
         } else if old.password != new.password
             || old.totp != new.totp
             || old.key != new.key
+            || old.security_key != new.security_key
             || old.host_keys != new.host_keys
         {
             HostEdit::Retry
@@ -848,7 +849,8 @@ impl Store {
         let added = new.host_keys.iter().any(|key| !old.host_keys.contains(key));
         let keeps_credential = (old.password.is_some() && matches!(input.password, Change::Keep))
             || (old.totp.is_some() && matches!(input.totp, Change::Keep))
-            || (old.key.is_some() && old.key == new.key);
+            || (old.key.is_some() && old.key == new.key)
+            || (old.security_key.is_some() && old.security_key == new.security_key);
         if !added || !keeps_credential {
             return Ok(());
         }

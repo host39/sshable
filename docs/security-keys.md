@@ -29,6 +29,19 @@ For a passwordless store, touch an existing store security key before adding a p
 
 A host whose key is an `sk-ssh-ed25519` or `sk-ecdsa-sha2-nistp256` key signs in on the device.
 
+### A Passkey on Top of Other Sign-In
+
+A server can ask for a security key in addition to a password, code or another key. Pick the `sk-*` key under **Passkey** in the host form, and put its public key in `authorized_keys` next to any other. Such a server sets for example:
+
+```text
+AuthenticationMethods publickey,publickey
+AuthenticationMethods keyboard-interactive,publickey
+```
+
+SSHable offers the host's **Key** first, so a server that asks for nothing more never asks for a touch. The touch, PIN and reconnect rules below apply to the passkey too. A phone or cloud passkey cannot sign in over SSH here: the key must be a USB security key.
+
+### Signing In With the Key
+
 | Step | What happens |
 | --- | --- |
 | Add the key | Keys, Import File for the `id_*_sk` file, or Security Key to read the resident keys (`ssh-keygen -O resident`) off the connected device |

@@ -31,14 +31,14 @@ SSHable runs the system `ssh` as the control master, one child process per enabl
 | --- | --- |
 | User password | Askpass prompt (`password` or `keyboard-interactive`) |
 | TOTP code | Askpass prompt during `keyboard-interactive`; SSHable computes the current code from the stored secret at the moment the server asks |
-| Private key | A private agent socket inside SSHable that holds only this host's key |
+| Private key | A private agent socket inside SSHable that holds only this host's keys |
 | Key passphrase | Never sent to `ssh`: SSHable decrypts the stored key in memory with it and the agent serves the decrypted key |
 | FIDO2 PIN | Asked by SSHable's window when the key needs it, used by the agent (below) |
 | PKCS#11 PIN | The saved PIN answers the local OpenSSH askpass prompt `Enter PIN for ...` |
 
 - **Askpass.** The master gets `SSH_ASKPASS` pointing at the SSHable binary in helper mode and `SSH_ASKPASS_REQUIRE=force`, with `DISPLAY`, `WAYLAND_DISPLAY` and `SSH_AUTH_SOCK` removed. `ssh` passes every prompt text as the helper's argument and reads the answer from its standard output. The helper holds no secret: it forwards the prompt over a Unix socket in `$XDG_RUNTIME_DIR/sshable/` (directory `0700`) to the running app, which checks the peer with `SO_PEERCRED` (same user, and the peer's parent is a master SSHable started) before it answers. The child environment carries the socket path and, on Linux, a launch identifier for process recovery. It carries no stored credentials.
 - **Prompt order.** Servers ask in whatever order their PAM stack or `AuthenticationMethods` sets, so SSHable matches each prompt by its text, not its position: `password` prompts get the password; `Verification code`, `One-time`, `OTP`, `token` and `code` prompts get a fresh TOTP code; `Enter PIN for` gets the PIN. The broker gives each answer at most once per attempt. A repeated password prompt is classified as a rejected password. The broker declines unknown and host-key confirmation prompts. SSHable reports a local failure reason without displaying the prompt text.
-- **Agent.** SSHable serves the SSH agent protocol on a private socket per enabled host, in the same `0700` directory, answering only the master it started (`SO_PEERCRED` process check). The master gets `IdentityAgent=<socket>`, `IdentityFile=none` and `IdentitiesOnly=no`, so `ssh` offers exactly the agent's one key and never reads `~/.ssh/id_*`. The agent runs inside the native process and uses `ssh-key` to parse keys and decrypt passphrase-protected key files.
+- **Agent.** SSHable serves the SSH agent protocol on a private socket per enabled host, in the same `0700` directory, with the host's key and then its passkey when it has one, answering only the master it started (`SO_PEERCRED` process check). The master gets `IdentityAgent=<socket>`, `IdentityFile=none` and `IdentitiesOnly=no`, so `ssh` offers exactly the agent's keys and never reads `~/.ssh/id_*`. The agent runs inside the native process and uses `ssh-key` to parse keys and decrypt passphrase-protected key files.
 - **Memory.** The Rust core keeps stored secrets in zeroizing types and clears the decrypted store on lock. The app may hold a separate copy during an active sign-in or security key operation. The web view receives host names, states and secret names.
 
 ### Hardware Keys

@@ -55,7 +55,7 @@ SSHable is an offline vault and connection manager for one desktop OS account on
 
 ### F-007 Add, edit and remove a host
 
-**Supported**. Use a unique name up to 64 characters, host name or unbracketed IPv4/IPv6 address, user without spaces and port 1–65535 (default 22). Address and user cannot start with a dash. Password, one-time code, saved key and quick secrets are optional. Open each unused sign-in option only when you need it. TOTP accepts normalized base32 of at least 80 bits (SHA-1, 6 digits, 30 seconds by default) or an otpauth TOTP URI with SHA-1, SHA-256 or SHA-512, 6–8 digits and period 1–300 seconds. Edit each saved secret as keep, replace or clear without revealing it. Removal asks for confirmation and closes this host. Test editing only the port and verify its saved passwords remain set and undisclosed.
+**Supported**. Use a unique name up to 64 characters, host name or unbracketed IPv4/IPv6 address, user without spaces and port 1–65535 (default 22). Address and user cannot start with a dash. Password, one-time code, saved key, passkey (a security key asked on top) and quick secrets are optional. Open each unused sign-in option only when you need it. TOTP accepts normalized base32 of at least 80 bits (SHA-1, 6 digits, 30 seconds by default) or an otpauth TOTP URI with SHA-1, SHA-256 or SHA-512, 6–8 digits and period 1–300 seconds. Edit each saved secret as keep, replace or clear without revealing it. Removal asks for confirmation and closes this host. Test editing only the port and verify its saved passwords remain set and undisclosed.
 
 ### F-008 Pin the server key and test safely
 
@@ -81,7 +81,7 @@ SSHable is an offline vault and connection manager for one desktop OS account on
 
 ### F-013 Use a physical SSH security key without sharing the secret
 
-**Supported** with software security-key verification. Import OpenSSH sk-Ed25519 or sk-ECDSA handle or read resident keys with PIN and CTAP 2.1 or its preview, and select it for a host. The window or tray prompts for each master's touch/PIN and serializes such sign-ins. Cancel, no suitable key, timeout or failed verification produces a manual Retry state. Shells which reuse an authenticated master do not ask again. Linux requires USB access permissions and reports when the device exists but cannot be opened. The private key remains on the hardware, and no handles or PINs are placed in command arguments, environment or logs.
+**Supported** with software security-key verification. Import OpenSSH sk-Ed25519 or sk-ECDSA handle or read resident keys with PIN and CTAP 2.1 or its preview, and select it for a host, either as its key or as a passkey asked on top of a password, code or another key (servers with `AuthenticationMethods publickey,publickey` or `keyboard-interactive,publickey`). The window or tray prompts for each master's touch/PIN and serializes such sign-ins. Cancel, no suitable key, timeout or failed verification produces a manual Retry state. Shells which reuse an authenticated master do not ask again. Linux requires USB access permissions and reports when the device exists but cannot be opened. The private key remains on the hardware, and no handles or PINs are placed in command arguments, environment or logs.
 
 ### F-014 Use the tray, window and startup preferences
 

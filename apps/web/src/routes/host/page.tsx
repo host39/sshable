@@ -36,7 +36,8 @@ function needsHostKeyConfirmation(
   pinned: HostKey[],
   password: SecretChange,
   totp: SecretChange,
-  key: string | null
+  key: string | null,
+  securityKey: string | null
 ): boolean {
   if (
     !host ||
@@ -47,7 +48,8 @@ function needsHostKeyConfirmation(
   return (
     (host.password && settle(password).action === "keep") ||
     (host.totp && settle(totp).action === "keep") ||
-    (host.key !== null && host.key === key)
+    (host.key !== null && host.key === key) ||
+    (host.securityKey !== null && host.securityKey === securityKey)
   );
 }
 
@@ -65,15 +67,34 @@ const HostPage: FC = () => {
   return <HostEditor key={id ?? "new"} host={host} />;
 };
 
+/** The keys that can be the passkey, and the chosen one while it is still among them. */
+function passkeyChoice(keys: KeyView[], key: string | null, securityKey: string | null) {
+  const passkeys = keys.filter((item) => item.kind === "securityKey" && item.id !== key);
+  return {
+    passkeys,
+    chosenSecurityKey: passkeys.find((item) => item.id === securityKey)?.id ?? null,
+  };
+}
+
 /** What Add Host starts with. */
-const BLANK = { name: "", address: "", port: 22, user: "", key: null, hostKeys: [] };
+const BLANK = {
+  name: "",
+  address: "",
+  port: 22,
+  user: "",
+  key: null,
+  securityKey: null,
+  hostKeys: [],
+};
 
 const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
   const { status, refresh } = useStatus();
   const navigate = useNavigate();
   const detailsForm = useRef<HTMLFormElement>(null);
-  const saved: Pick<HostView, "name" | "address" | "port" | "user" | "key" | "hostKeys"> =
-    host ?? BLANK;
+  const saved: Pick<
+    HostView,
+    "name" | "address" | "port" | "user" | "key" | "securityKey" | "hostKeys"
+  > = host ?? BLANK;
   const [name, setName] = useState(saved.name);
   const [address, setAddress] = useState(saved.address);
   const [port, setPort] = useState(String(saved.port));
@@ -81,6 +102,7 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
   const [password, setPassword] = useState<SecretChange>({ action: "keep" });
   const [totp, setTotp] = useState<SecretChange>({ action: "keep" });
   const [key, setKey] = useState(saved.key);
+  const [securityKey, setSecurityKey] = useState(saved.securityKey);
   const [pinned, setPinned] = useState<HostKey[]>(saved.hostKeys);
   const [secrets, setSecrets] = useState<QuickSecretDraft[]>(() => secretDrafts(host));
   const [busy, setBusy] = useState<string | null>(null);
@@ -91,6 +113,7 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
   const keys = status?.keys ?? [];
   // The chosen key can be removed on the Keys page.
   const chosenKey = keys.find((item) => item.id === key)?.id ?? null;
+  const { passkeys, chosenSecurityKey } = passkeyChoice(keys, chosenKey, securityKey);
   const title = host ? "Edit Host" : "Add Host";
   const form = (): HostForm => ({
     name: name.trim(),
@@ -100,6 +123,7 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
     password: settle(password),
     totp: settle(totp),
     key: chosenKey,
+    securityKey: chosenSecurityKey,
     secrets: secretForms(secrets),
     hostKeys: pinned.map((item) => item.key),
   });
@@ -254,6 +278,14 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
               onManage={() => setManagingKeys(true)}
             />
           </OptionalField>
+          <OptionalField label="Add Passkey" active={chosenSecurityKey !== null}>
+            <PasskeyField
+              keys={passkeys}
+              value={chosenSecurityKey}
+              onChange={setSecurityKey}
+              onManage={() => setManagingKeys(true)}
+            />
+          </OptionalField>
           <OptionalField
             label="Add TOTP Secret"
             active={Boolean(host?.totp) || totp.action !== "keep"}
@@ -351,8 +383,39 @@ const KeyField: FC<KeyFieldProps> = ({ keys, value, onChange, onManage }) => (
   </>
 );
 
+/** The security key the server asks for on top of the other credentials. */
+const PasskeyField: FC<KeyFieldProps> = ({ keys, value, onChange, onManage }) => (
+  <>
+    <label className="field-label">
+      Passkey
+      <select
+        className="field"
+        value={value ?? ""}
+        aria-describedby="passkey-hint"
+        onChange={(event) => onChange(event.target.value || null)}
+      >
+        <option value="">No Passkey</option>
+        {keys.map((item) => (
+          <option key={item.id} value={item.id}>
+            {item.name}
+          </option>
+        ))}
+      </select>
+    </label>
+    <p id="passkey-hint" className="hint">
+      For a server that also asks for a security key. Add the key under Manage Passkeys first.
+    </p>
+    <button type="button" className="text-button self-start" onClick={onManage}>
+      Manage Passkeys
+    </button>
+  </>
+);
+
 function getHostKeyScope(host: HostView | undefined, pinned: HostKey[], form: HostForm) {
-  if (!host || !needsHostKeyConfirmation(host, pinned, form.password, form.totp, form.key)) {
+  const keeps =
+    host &&
+    needsHostKeyConfirmation(host, pinned, form.password, form.totp, form.key, form.securityKey);
+  if (!keeps) {
     return null;
   }
   return {

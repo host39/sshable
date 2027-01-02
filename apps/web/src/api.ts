@@ -25,6 +25,7 @@ export type HostView = {
   password: boolean;
   totp: boolean;
   key: string | null;
+  securityKey: string | null;
   secrets: { id: string; name: string }[];
   hostKeys: HostKey[];
   enabled: boolean;
@@ -85,6 +86,7 @@ export type HostForm = {
   password: SecretChange;
   totp: SecretChange;
   key: string | null;
+  securityKey: string | null;
   secrets: { id: string | null; name: string; value: string | null }[];
   hostKeys: string[];
 };
@@ -157,6 +159,7 @@ export function keepForm(host: HostView): HostForm {
     password: { action: "keep" },
     totp: { action: "keep" },
     key: host.key,
+    securityKey: host.securityKey,
     secrets: host.secrets.map((secret) => ({ id: secret.id, name: secret.name, value: null })),
     hostKeys: host.hostKeys.map((hostKey) => hostKey.key),
   };
