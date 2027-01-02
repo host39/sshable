@@ -689,6 +689,9 @@ impl Inner {
     /// The `hmac-secret` output: HMAC-SHA256 of the decrypted salt under the credential's seed.
     fn secret(&self, input: &Value, seed: &[u8; 32]) -> Result<Value, Refusal> {
         let protocol = if at(input, 4).is_some() {
+            if !self.permissions {
+                return Err(INVALID);
+            }
             self.protocol(input, 4)?
         } else {
             Protocol::One

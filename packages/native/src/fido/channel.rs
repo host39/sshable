@@ -69,7 +69,7 @@ impl<'a> Channel<'a> {
 
     /// Sends one CTAP2 request (its command byte and CBOR) and returns the CBOR of the answer.
     /// Blocks while the key waits for a touch.
-    pub fn request(&mut self, request: &[u8]) -> Result<Vec<u8>, FidoError> {
+    pub fn request(&mut self, request: &[u8], operation: &str) -> Result<Vec<u8>, FidoError> {
         let deadline = Instant::now() + ANSWER;
         self.write(CBOR, request)?;
         loop {
@@ -89,7 +89,7 @@ impl<'a> Channel<'a> {
                     return if status == 0 {
                         Ok(body.to_vec())
                     } else {
-                        Err(FidoError::status(status))
+                        Err(FidoError::status(status, operation))
                     };
                 }
                 ERROR if answer.first() == Some(&BUSY) => {

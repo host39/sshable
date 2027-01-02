@@ -131,7 +131,9 @@ struct Asserted {
 
 impl<'a> Client<'a> {
     pub fn new(mut channel: Channel<'a>) -> Result<Self, FidoError> {
-        let info = Info::read(&decode(&channel.request(&[GET_INFO])?)?);
+        let info = Info::read(&decode(
+            &channel.request(&[GET_INFO], "reading capabilities")?,
+        )?);
         Ok(Self { channel, info })
     }
 
@@ -237,12 +239,13 @@ impl<'a> Client<'a> {
         let (shared, public) = self.agree()?;
         let salt = shared.encrypt(&item.salt, &mut OsRandom)?;
         let tag = shared.authenticate(&salt)?;
-        let input = numbered(vec![
-            (1, public),
-            (2, Value::Bytes(salt)),
-            (3, Value::Bytes(tag)),
-            (4, shared.protocol.number().into()),
-        ]);
+        let mut input = vec![(1, public), (2, Value::Bytes(salt)), (3, Value::Bytes(tag))];
+        // CTAP 2.0 defines only the first three fields. Protocol one is implicit
+        // in CTAP 2.1 as well, so send the protocol field only when it is needed.
+        if matches!(shared.protocol, Protocol::Two) {
+            input.push((4, shared.protocol.number().into()));
+        }
+        let input = numbered(input);
         let hash = challenge();
         let answer = self.assert(rp_id, &found, &hash, Some(input), true, Some(&proof))?;
         if answer.flags & VERIFIED == 0 {
@@ -526,9 +529,24 @@ impl<'a> Client<'a> {
     }
 
     fn call(&mut self, command: u8, request: Vec<(i64, Value)>) -> Result<Value, FidoError> {
+        let operation = match command {
+            MAKE_CREDENTIAL => "creating the store credential",
+            GET_ASSERTION if request.iter().any(|(key, _)| *key == 4) => {
+                "reading the store key secret"
+            }
+            GET_ASSERTION => "reading a credential assertion",
+            CLIENT_PIN if request.contains(&(2, TOKEN_BY_BIOMETRICS.into())) => {
+                "verifying a fingerprint"
+            }
+            CLIENT_PIN if request.contains(&(2, KEY_AGREEMENT.into())) => {
+                "negotiating key verification"
+            }
+            CLIENT_PIN => "checking the PIN",
+            _ => "listing credentials",
+        };
         let mut message = vec![command];
         message.extend(encode(&numbered(request))?);
-        let answer = self.channel.request(&message)?;
+        let answer = self.channel.request(&message, operation)?;
         if answer.is_empty() {
             return Ok(Value::Map(Vec::new()));
         }
