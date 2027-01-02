@@ -12,11 +12,13 @@ import NotFoundPage from "@web/routes/not-found/page";
 import path from "@web/routes/path";
 import SettingsPage from "@web/routes/settings/page";
 import { useStatus } from "@web/status/StatusProvider";
-import { Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useMatch } from "react-router-dom";
 
 /** The store comes first: until it is unlocked, every path shows Create Store or Unlock. */
 export function AppRouter() {
   const { status, problem, refresh } = useStatus();
+  const home = useMatch(path.home);
+  const hostRoute = useMatch("/hosts/*");
   if (!status && problem) {
     return <StoreProblem problem={problem} onRetry={refresh} />;
   }
@@ -42,6 +44,7 @@ export function AppRouter() {
     return (
       <>
         {notices}
+        {hostRoute && <Navigate to={path.home} replace />}
         {status.previousCopy && <PreviousStore copy={status.previousCopy} />}
         <CreateStore
           problem={status.problem}
@@ -54,6 +57,7 @@ export function AppRouter() {
     return (
       <>
         {notices}
+        {hostRoute && <Navigate to={path.home} replace />}
         <UnlockStore key={status.usingPreviousCopy ? "previous" : "current"} />
       </>
     );
@@ -61,11 +65,12 @@ export function AppRouter() {
   return (
     <div className="flex flex-col gap-3">
       {notices}
-      {status.ask && <HostAsk key={status.ask.name} ask={status.ask} />}
-      <Routes>
-        <Route path={path.home} element={<HomePage />} />
-        <Route path={path.newHost} element={<HostPage />} />
-        <Route path={path.host} element={<HostPage />} />
+      {!home && !hostRoute && status.ask && <HostAsk key={status.ask.name} ask={status.ask} />}
+      <Routes key={status.path ?? "store"}>
+        <Route path={path.home} element={<HomePage />}>
+          <Route path={path.newHost} element={<HostPage />} />
+          <Route path={path.host} element={<HostPage />} />
+        </Route>
         <Route path={path.keys} element={<KeysPage />} />
         <Route path={path.settings} element={<SettingsPage />} />
         <Route path={path.notFound} element={<NotFoundPage />} />
