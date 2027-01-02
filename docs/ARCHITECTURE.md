@@ -1,6 +1,6 @@
 # SSHable Architecture
 
-[Idea](product/idea.md) · [Requirements](product/requirements.md) · [Coverage](product/coverage.md) · [Decisions](adr/README.md)
+[Idea](IDEA.md) · [Requirements](product/requirements.md) · [Coverage](product/coverage.md) · [Decisions](adr/README.md)
 
 SSHable is a local desktop tool for people who manage their own SSH hosts. The app starts OpenSSH control masters for enabled hosts. A terminal reuses those connections through per-user control sockets. One portable encrypted file holds host details and credentials.
 
