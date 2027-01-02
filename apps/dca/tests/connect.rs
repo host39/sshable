@@ -104,6 +104,7 @@ fn host(user: &str) -> Host {
         password: None,
         totp: None,
         key: None,
+        security_key: None,
         secrets: Vec::new(),
         host_keys: host_keys().to_vec(),
     }
@@ -306,6 +307,7 @@ fn password_and_totp_host() {
 fn key_with_passphrase_host() {
     let host = Host {
         key: Some("key".to_owned()),
+        security_key: None,
         ..host("sshable-key")
     };
     enable_and_disable("key", &host, &[key()]);
@@ -322,6 +324,7 @@ fn quitting_closes_every_connection() {
     };
     let keyed = Host {
         key: Some("key".to_owned()),
+        security_key: None,
         ..host("sshable-key")
     };
     let connections = scratch.connections(&[&password, &keyed], &[key()]);
@@ -478,6 +481,7 @@ fn a_login_banner_does_not_supply_the_failure_message() {
 fn pkcs11_token_host() {
     let host = Host {
         key: Some("token".to_owned()),
+        security_key: None,
         ..host("sshable-token")
     };
     enable_and_disable("token", &host, &[token(Some("1234"))]);
@@ -1109,6 +1113,7 @@ fn security_key(verify: bool) -> (SoftwareKey, SoftwareKeys, Host, Key) {
     };
     let host = Host {
         key: Some("sk".to_owned()),
+        security_key: None,
         ..host("sshable-sk")
     };
     (device, plugged, host, key)
@@ -1145,6 +1150,46 @@ fn security_key_host() {
     assert_eq!(connections.ask(), None);
     assert_no_secret_files(&scratch.0);
     assert_no_secret_in_processes(&scratch.0);
+}
+
+/// A server that asks for a security key on top of `first` takes both, with one touch.
+fn signs_in_with_both(name: &str, mut host: Host, mut keys: Vec<Key>) {
+    let scratch = Scratch::new(name);
+    let (device, plugged, _, passkey) = security_key(false);
+    host.security_key = Some(passkey.id.clone());
+    keys.push(passkey);
+    let connections = scratch.touchable(&[&host], &keys, Arc::new(AtomicBool::new(false)), plugged);
+    let control = scratch.control();
+
+    connections.enable(&host.id, &control).expect("signed in");
+    assert_eq!(
+        terminal(&control, &host.user).as_deref(),
+        Some(host.user.as_str())
+    );
+    assert_eq!(device.touches(), 1);
+    assert_no_secret_files(&scratch.0);
+    connections.disable(&host.id);
+}
+
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn key_and_passkey_host() {
+    let host = Host {
+        key: Some("key".to_owned()),
+        security_key: None,
+        ..host("sshable-key-sk")
+    };
+    signs_in_with_both("key-sk", host, vec![key()]);
+}
+
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn password_and_passkey_host() {
+    let host = Host {
+        password: Some(PASSWORD.to_owned()),
+        ..host("sshable-pw-sk")
+    };
+    signs_in_with_both("pw-sk", host, Vec::new());
 }
 
 #[test]
@@ -1347,6 +1392,7 @@ fn locking_cancels_a_password_sign_in_while_the_server_waits() {
             password: SecretChange::Set(PASSWORD.to_owned()),
             totp: SecretChange::Keep,
             key: None,
+            security_key: None,
             secrets: Vec::new(),
             host_keys: host_keys().to_vec(),
         })
@@ -1410,6 +1456,7 @@ fn quick_secrets_of_a_connected_host() {
             password: SecretChange::Set(PASSWORD.to_owned()),
             totp: SecretChange::Keep,
             key: None,
+            security_key: None,
             secrets: vec![SecretForm {
                 id: None,
                 name: "Root Password".to_owned(),

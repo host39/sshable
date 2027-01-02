@@ -85,6 +85,7 @@ fn form(name: &str) -> HostForm {
         password: SecretChange::Set("hunter2-in-store".to_owned()),
         totp: SecretChange::Keep,
         key: None,
+        security_key: None,
         secrets: Vec::new(),
         host_keys: Vec::new(),
     }

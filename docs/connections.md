@@ -43,7 +43,7 @@ The socket path never changes, so a terminal's `ssh` works again as soon as the 
 | --- | --- |
 | Password | The askpass helper, for a `password` prompt (`keyboard-interactive` or `password`) |
 | TOTP code | The askpass helper: SSHable computes the current code (RFC 6238, SHA-1, SHA-256 or SHA-512) when the server asks |
-| Key file and its passphrase | A private agent socket that serves only this host's key, decrypted in memory; `ssh` never sees the passphrase or the key |
+| Key file and its passphrase | A private agent socket that serves only this host's keys, decrypted in memory; `ssh` never sees the passphrase or the key |
 | FIDO2 security key | The same agent signs on the connected device, after a touch and the PIN when the key wants it ([security keys](security-keys.md)). Such a sign-in may take 110 seconds instead of 45 |
 | PKCS#11 token | `PKCS11Provider`; the PIN answers the `Enter PIN for` prompt. On macOS use an RSA key: Apple's `ssh` (seen in 9.9p2, macOS 15) fails to sign with an elliptic curve key on a token |
 | Host keys | `KnownHostsCommand` returns the pinned keys; `known_hosts` files are never read or written |

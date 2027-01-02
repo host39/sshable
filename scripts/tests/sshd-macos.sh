@@ -5,6 +5,8 @@
 #   sshable-pw    password (keyboard-interactive, through macOS's own PAM service)
 #   sshable-key   the passphrase-protected test key in packages/native/tests/fixtures
 #   sshable-sk    the FIDO2 test keys in packages/native/tests/fixtures, one of them only with its PIN
+#   sshable-key-sk the passphrase-protected key, then a FIDO2 key on top
+#   sshable-pw-sk  password, then a FIDO2 key on top
 #   sshable-token a new RSA key in a SoftHSM token (PKCS#11): the `ssh` of macOS 15 fails to sign with
 #                 a P-256 one ("error in libcrypto")
 #
@@ -23,7 +25,7 @@ password="sshable test password"
 fixtures="${root}/packages/native/tests/fixtures"
 owner="${SUDO_USER:-root}"
 
-for user in sshable-pw sshable-key sshable-sk sshable-token; do
+for user in sshable-pw sshable-key sshable-sk sshable-key-sk sshable-pw-sk sshable-token; do
   id "${user}" >/dev/null 2>&1 || sysadminctl -addUser "${user}" -password "${password}"
   install -d -m 700 -o "${user}" -g staff "/Users/${user}" "/Users/${user}/.ssh"
   # Where Remote Login is limited to this group, PAM refuses everyone else.
@@ -45,6 +47,11 @@ copy="$(mktemp)"
 install -m 600 "${fixtures}/ed25519-passphrase" "${copy}"
 ssh-keygen -y -P "open sesame" -f "${copy}" | authorize sshable-key
 authorize sshable-sk <"${fixtures}/security-keys.pub"
+authorize sshable-pw-sk <"${fixtures}/security-keys.pub"
+{
+  ssh-keygen -y -P "open sesame" -f "${copy}"
+  cat "${fixtures}/security-keys.pub"
+} | authorize sshable-key-sk
 rm -f "${copy}"
 
 # The token "sshable-test" (PIN 1234), for the user who ran sudo. Its key goes through /tmp, because
@@ -76,6 +83,10 @@ PubkeyAuthentication yes
 AuthenticationMethods keyboard-interactive
 Match User sshable-key,sshable-sk,sshable-token
   AuthenticationMethods publickey
+Match User sshable-key-sk
+  AuthenticationMethods publickey,publickey
+Match User sshable-pw-sk
+  AuthenticationMethods keyboard-interactive,publickey
 CONFIG
 # The failure tests cause failed sign-ins on purpose.
 if /usr/sbin/sshd -t -f /etc/ssh/sshable-sshd_config -o PerSourcePenalties=no 2>/dev/null; then

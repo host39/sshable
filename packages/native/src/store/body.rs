@@ -84,6 +84,7 @@ impl Body {
             strings.extend(&host.password);
             strings.extend(host.totp.as_ref().map(|totp| &totp.secret));
             strings.extend(&host.key);
+            strings.extend(&host.security_key);
             for secret in &host.secrets {
                 strings.extend([&secret.id, &secret.name, &secret.value]);
             }
@@ -145,6 +146,7 @@ mod tests {
                 password: Some("hunter2".to_owned()),
                 totp: None,
                 key: None,
+                security_key: None,
                 secrets: Vec::new(),
                 host_keys: Vec::new(),
             }],

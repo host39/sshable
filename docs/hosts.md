@@ -13,6 +13,7 @@ A host is everything SSHable needs to sign in to one machine (#16). Hosts and ke
 | Password | No | Any non-empty text |
 | TOTP secret | No | A base32 secret (spaces, dashes, padding and lower case allowed; at least 80 bits) with SHA-1, 6 digits and 30 seconds, or an `otpauth://totp/` URI with its own `algorithm` (SHA1, SHA256, SHA512), `digits` (6 to 8) and `period` (1 to 300) |
 | Key | No | One stored key, picked by id |
+| Passkey | No | One stored security key, asked on top of the rest ([security keys](security-keys.md#a-passkey-on-top-of-other-sign-in)) |
 | Quick secrets | No | Named secrets copied by shortcut ([quick secrets](quick-secrets.md)), names unique per host |
 | Host keys | No | The pinned OpenSSH host keys (trust on first use) |
 

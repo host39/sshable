@@ -199,6 +199,12 @@ impl Key {
         })
     }
 
+    /// Whether the key signs on a FIDO2 device (`sk-*`).
+    pub(crate) fn is_security_key(&self) -> bool {
+        self.summary()
+            .is_ok_and(|summary| summary.kind == KeyType::SecurityKey)
+    }
+
     pub fn summary(&self) -> Result<KeySummary, StoreError> {
         let (kind, mut public) = match &self.kind {
             KeyKind::Openssh { private, .. } => {
@@ -249,11 +255,11 @@ impl Body {
             .iter()
             .position(|key| key.id == id)
             .ok_or(StoreError::NotFound)?;
-        if self
-            .hosts
-            .iter()
-            .any(|host| host.key.as_deref() == Some(id))
-        {
+        if self.hosts.iter().any(|host| {
+            [&host.key, &host.security_key]
+                .iter()
+                .any(|key| key.as_deref() == Some(id))
+        }) {
             return Err(StoreError::InUse);
         }
         self.keys.remove(index).zeroize();

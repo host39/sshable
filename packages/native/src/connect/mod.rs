@@ -78,6 +78,8 @@ pub struct Login {
     password: Option<Zeroizing<String>>,
     totp: Option<Zeroizing<Totp>>,
     identity: Identity,
+    /// A security key the server asks for on top of the rest.
+    security_key: Option<Box<PrivateKey>>,
     host_keys: Vec<String>,
 }
 
@@ -263,34 +265,37 @@ pub enum ConnectError {
 impl Login {
     /// The sign-in of `host` with its key from `keys`. The key is decrypted here, in memory.
     pub fn new(host: &Host, keys: &[Key]) -> Result<Self, ConnectError> {
-        let key = match &host.key {
-            Some(id) => Some(
-                keys.iter()
-                    .find(|key| &key.id == id)
-                    .ok_or(ConnectError::Key)?,
-            ),
-            None => None,
+        let find = |id: &Option<String>| {
+            id.as_ref()
+                .map(|id| {
+                    keys.iter()
+                        .find(|key| &key.id == id)
+                        .ok_or(ConnectError::Key)
+                })
+                .transpose()
         };
-        let identity = match key.map(|key| &key.kind) {
+        let security_key = match find(&host.security_key)?.map(|key| &key.kind) {
+            None => None,
+            Some(KeyKind::Openssh {
+                private,
+                passphrase,
+            }) => Some(open_key(private, passphrase.as_deref())?),
+            Some(KeyKind::Pkcs11 { .. }) => return Err(ConnectError::Key),
+        };
+        let identity = match find(&host.key)?.map(|key| &key.kind) {
             None => Identity::None,
             Some(KeyKind::Openssh {
                 private,
                 passphrase,
             }) => {
-                let mut key = PrivateKey::from_openssh(private).map_err(|_| ConnectError::Key)?;
-                if key.is_encrypted() {
-                    let passphrase = passphrase.as_deref().ok_or(ConnectError::Key)?;
-                    key = key
-                        .decrypt(passphrase.as_bytes())
-                        .map_err(|_| ConnectError::Key)?;
-                }
+                let key = open_key(private, passphrase.as_deref())?;
                 if matches!(
                     key.algorithm(),
                     Algorithm::SkEd25519 | Algorithm::SkEcdsaSha2NistP256
                 ) {
-                    Identity::SecurityKey(Box::new(key))
+                    Identity::SecurityKey(key)
                 } else {
-                    Identity::Agent(Box::new(key))
+                    Identity::Agent(key)
                 }
             }
             Some(KeyKind::Pkcs11 { provider, pin, .. }) => Identity::Pkcs11 {
@@ -308,6 +313,7 @@ impl Login {
             password: host.password.clone().map(Zeroizing::new),
             totp: host.totp.clone().map(Zeroizing::new),
             identity,
+            security_key,
             host_keys: host.host_keys.clone(),
         })
     }
@@ -315,6 +321,18 @@ impl Login {
     pub fn target(&self) -> &Target {
         &self.target
     }
+}
+
+/// Parses a stored OpenSSH key and decrypts it in memory.
+fn open_key(private: &str, passphrase: Option<&str>) -> Result<Box<PrivateKey>, ConnectError> {
+    let key = PrivateKey::from_openssh(private).map_err(|_| ConnectError::Key)?;
+    if !key.is_encrypted() {
+        return Ok(Box::new(key));
+    }
+    let passphrase = passphrase.ok_or(ConnectError::Key)?;
+    key.decrypt(passphrase.as_bytes())
+        .map(Box::new)
+        .map_err(|_| ConnectError::Key)
 }
 
 impl fmt::Debug for Login {
@@ -861,6 +879,7 @@ impl Shared {
             password,
             totp,
             identity,
+            security_key,
             host_keys,
         } = login;
         let path = control.prepare(&target)?;
@@ -870,29 +889,36 @@ impl Shared {
         let owner = Arc::new(AtomicU32::new(0));
         let refused: Arc<Mutex<Option<FidoError>>> = Arc::default();
         let refusal = || refused.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut turn = None;
-        let (signing, pin, provider) = match identity {
-            Identity::None => (None, None, None),
-            Identity::Agent(key) => (Some(Signing::Held(key)), None, None),
-            Identity::SecurityKey(key) => {
-                turn = Some(self.asks.turn(cancel)?);
-                let device = Device {
+        // The host's own key first, so a server that takes it alone never asks for a touch.
+        let (key, device, pin, provider) = match identity {
+            Identity::None => (None, None, None, None),
+            Identity::Agent(key) => (Some(Signing::Held(key)), None, None, None),
+            Identity::SecurityKey(key) => (None, Some(key), None, None),
+            Identity::Pkcs11 { provider, pin } => (None, None, pin, Some(provider)),
+        };
+        let devices: Vec<_> = device.into_iter().chain(security_key).collect();
+        let turn = if devices.is_empty() {
+            None
+        } else {
+            Some(self.asks.turn(cancel)?)
+        };
+        let signing: Vec<Signing> = key
+            .into_iter()
+            .chain(devices.into_iter().map(|key| {
+                Signing::Device(Device {
                     key,
                     keys: Arc::clone(&self.security_keys),
                     asks: Arc::clone(&self.asks),
-                    host,
+                    host: host.clone(),
                     failure: Arc::clone(&refused),
-                };
-                (Some(Signing::Device(device)), None, None)
-            }
-            Identity::Pkcs11 { provider, pin } => (None, pin, Some(provider)),
-        };
-        let agent = match signing {
-            Some(signing) => {
-                let socket = self.runtime.join(format!("agent-{}.sock", item_id()));
-                Some(Agent::start(socket, signing, Arc::clone(&owner))?)
-            }
-            None => None,
+                })
+            }))
+            .collect();
+        let agent = if signing.is_empty() {
+            None
+        } else {
+            let socket = self.runtime.join(format!("agent-{}.sock", item_id()));
+            Some(Agent::start(socket, signing, Arc::clone(&owner))?)
         };
         let mut options = vec![
             "ControlMaster=yes".to_owned(),

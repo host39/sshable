@@ -8,6 +8,8 @@
 #   sshable-totp  password, then a TOTP code (pam_google_authenticator)
 #   sshable-key   the passphrase-protected test key in packages/native/tests/fixtures
 #   sshable-sk    the FIDO2 test keys in packages/native/tests/fixtures, one of them only with its PIN
+#   sshable-key-sk the passphrase-protected key, then a FIDO2 key on top
+#   sshable-pw-sk  password, then a FIDO2 key on top
 #   sshable-token the P-256 test key the tests import into a SoftHSM token (PKCS#11)
 #
 # Needs openssh-server, libpam-google-authenticator, openssl and softhsm2; the reconnect test also
@@ -28,7 +30,7 @@ totp="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 fixture="${root}/packages/native/tests/fixtures/ed25519-passphrase"
 token="${root}/packages/native/tests/fixtures/p256-token.pem"
 
-for user in sshable-pw sshable-retry sshable-banner sshable-delay sshable-totp sshable-key sshable-sk sshable-token; do
+for user in sshable-pw sshable-retry sshable-banner sshable-delay sshable-totp sshable-key sshable-sk sshable-key-sk sshable-pw-sk sshable-token; do
   id "${user}" >/dev/null 2>&1 || useradd --create-home --shell /bin/sh "${user}"
   echo "${user}:${password}" | chpasswd
 done
@@ -54,6 +56,15 @@ home="$(getent passwd sshable-sk | cut -d: -f6)"
 install -d -m 700 -o sshable-sk -g sshable-sk "${home}/.ssh"
 install -m 600 -o sshable-sk -g sshable-sk "${root}/packages/native/tests/fixtures/security-keys.pub" \
   "${home}/.ssh/authorized_keys"
+
+for user in sshable-key-sk sshable-pw-sk; do
+  home="$(getent passwd "${user}" | cut -d: -f6)"
+  install -d -m 700 -o "${user}" -g "${user}" "${home}/.ssh"
+  install -m 600 -o "${user}" -g "${user}" "${root}/packages/native/tests/fixtures/security-keys.pub" \
+    "${home}/.ssh/authorized_keys"
+done
+home="$(getent passwd sshable-key | cut -d: -f6)"
+cat "${home}/.ssh/authorized_keys" >>"$(getent passwd sshable-key-sk | cut -d: -f6)/.ssh/authorized_keys"
 
 home="$(getent passwd sshable-token | cut -d: -f6)"
 install -d -m 700 -o sshable-token -g sshable-token "${home}/.ssh"
@@ -118,6 +129,10 @@ PubkeyAuthentication yes
 AuthenticationMethods keyboard-interactive
 Match User sshable-key,sshable-sk,sshable-token
   AuthenticationMethods publickey
+Match User sshable-key-sk
+  AuthenticationMethods publickey,publickey
+Match User sshable-pw-sk
+  AuthenticationMethods keyboard-interactive,publickey
 Match User sshable-retry
   MaxAuthTries 1
 Match User sshable-banner

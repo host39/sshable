@@ -38,6 +38,9 @@ pub struct Host {
     pub totp: Option<Totp>,
     /// The id of the stored key ([`crate::Key`]) this host signs in with.
     pub key: Option<String>,
+    /// The id of a FIDO2 security key (`sk-*`) the server asks for on top of the other
+    /// credentials, as with `AuthenticationMethods publickey,publickey`.
+    pub security_key: Option<String>,
     /// Quick secrets (#26): extra named secrets copied while the host is connected.
     pub secrets: Vec<QuickSecret>,
     /// The pinned host keys, OpenSSH public keys without a comment (trust on first use, ADR-001).
@@ -94,6 +97,7 @@ pub struct HostInput {
     /// A base32 secret or an `otpauth://totp/` URI.
     pub totp: Change<Zeroizing<String>>,
     pub key: Option<String>,
+    pub security_key: Option<String>,
     /// The host's quick secrets after the edit; one left out is removed.
     pub secrets: Vec<SecretInput>,
     /// The accepted host keys as OpenSSH public keys, usually from [`crate::scan`].
@@ -119,6 +123,7 @@ pub struct HostSummary {
     pub password: bool,
     pub totp: bool,
     pub key: Option<String>,
+    pub security_key: Option<String>,
     /// Quick secrets by id and name.
     pub secrets: Vec<(String, String)>,
     /// SHA-256 fingerprints of the pinned host keys, as `ssh` prints them.
@@ -151,6 +156,7 @@ impl Host {
             password: self.password.is_some(),
             totp: self.totp.is_some(),
             key: self.key.clone(),
+            security_key: self.security_key.clone(),
             secrets: self
                 .secrets
                 .iter()
@@ -246,6 +252,21 @@ impl Body {
         {
             return Err(StoreError::NotFound);
         }
+        if let Some(second) = &input.security_key {
+            let stored = self
+                .keys
+                .iter()
+                .find(|stored| &stored.id == second)
+                .ok_or(StoreError::NotFound)?;
+            if !stored.is_security_key() {
+                return Err(StoreError::Invalid("The passkey must be a security key."));
+            }
+            if input.key.as_ref() == Some(second) {
+                return Err(StoreError::Invalid(
+                    "The passkey must differ from the host's key.",
+                ));
+            }
+        }
         let password = match &input.password {
             Change::Keep => old.and_then(|host| host.password.clone()),
             Change::Clear => None,
@@ -268,6 +289,7 @@ impl Body {
             password,
             totp,
             key: input.key.clone(),
+            security_key: input.security_key.clone(),
             secrets: secrets(old, &input.secrets, ids)?,
             host_keys: host_keys(&input.host_keys)?,
         })
