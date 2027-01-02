@@ -26,7 +26,7 @@ export const FindKeys: FC<FindKeysProps> = ({ name, onAdded }) => {
   return (
     <div className="flex flex-col gap-3">
       <KeyRequest
-        request={async (pin) => setFound(await api.findKeys(pin))}
+        request={async (pin, device) => setFound(await api.findKeys(pin, device))}
         label="Find Keys"
         touch="Reading the security key."
       >

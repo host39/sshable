@@ -34,6 +34,7 @@ impl App {
         &self,
         change: CredentialChange,
         pin: Option<&str>,
+        device: Option<&str>,
     ) -> Result<(), Failure> {
         let (_attempt, (id, header, seen), cancel) = {
             let store = self.unlocked()?;
@@ -49,7 +50,8 @@ impl App {
                 cancel,
             )
         };
-        let mut key = StoreKey::new(&self.security_keys, pin, &cancel);
+        let selected = self.security_keys.for_choice(device)?;
+        let mut key = StoreKey::new(&selected, pin, &cancel);
         native::unlock(&mut key, &mut OsRandom, RP_ID, &header, seen)
             .map_err(|error| failed(key, error.into()))?;
         let store = self.unlocked()?;

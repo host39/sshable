@@ -37,9 +37,9 @@ export const UnlockStore: FC = () => {
     }
   };
 
-  const unlockWithKey = async (pin: string | null) => {
+  const unlockWithKey = async (pin: string | null, device: string | null) => {
     // Once an older copy was refused, asking again with the key is the deliberate Open Anyway.
-    await api.unlockWithKey(pin, rollback);
+    await api.unlockWithKey(pin, rollback, device);
     setRollback(false);
     await refresh();
   };

@@ -28,7 +28,7 @@ use crate::app::authorization::{CredentialChange, CredentialGrant};
 use crate::clipboard::{Board, Clipboard};
 use crate::connect::{ConnectError, Connections, Login, State};
 use crate::control::ControlPath;
-use crate::fido::{FidoError, Finder, RP_ID, Resident, SecurityKeys, StoreKey, setup};
+use crate::fido::{FidoError, Finder, KeyChoice, RP_ID, Resident, SecurityKeys, StoreKey, setup};
 use crate::scan::scan;
 use crate::settings::{Settings, Shortcuts, WhileLocked};
 use crate::store::{Cost, HostEdit, KeyInput, Seen, Store, StoreError};
@@ -270,7 +270,12 @@ impl App {
 
     /// Unlocks with a connected security key (#15), like [`App::unlock`]. Blocks until the person
     /// touched it; the store stays free meanwhile, so the window and the lock triggers go on.
-    pub fn unlock_with_key(&self, pin: Option<&str>, anyway: bool) -> Result<(), Failure> {
+    pub fn unlock_with_key(
+        &self,
+        pin: Option<&str>,
+        anyway: bool,
+        device: Option<&str>,
+    ) -> Result<(), Failure> {
         let (_attempt, (_, header, seen), cancel) = {
             let mut store = self.store();
             let opened = store.as_mut().ok_or(StoreError::Locked)?;
@@ -282,7 +287,8 @@ impl App {
                 cancel,
             )
         };
-        let mut key = StoreKey::new(&self.security_keys, pin, &cancel);
+        let selected = self.security_keys.for_choice(device)?;
+        let mut key = StoreKey::new(&selected, pin, &cancel);
         let unlocked = native::unlock(&mut key, &mut OsRandom, RP_ID, &header, seen);
         let (keys, _) = unlocked.map_err(|error| failed(key, error.into()))?;
         let mut store = self.store();
@@ -297,7 +303,7 @@ impl App {
         Ok(())
     }
 
-    /// Lets the one connected security key open the store, as `name`, after checking the password
+    /// Lets the chosen security key open the store, as `name`, after checking the password
     /// of a store that has one. The person touches it three times: for the new credential, for its
     /// secret, and to prove that the secret opens the store.
     pub fn add_security_key(
@@ -305,6 +311,7 @@ impl App {
         name: &str,
         password: Option<&str>,
         pin: Option<&str>,
+        device: Option<&str>,
     ) -> Result<(), Failure> {
         let (_attempt, keys, (id, header, _), label, cancel) = {
             let store = self.store();
@@ -316,7 +323,8 @@ impl App {
             let attempt = self.connections.track_key_request(&cancel)?;
             (attempt, opened.data_key()?, opened.vault()?, label, cancel)
         };
-        let mut key = StoreKey::new(&self.security_keys, pin, &cancel);
+        let selected = self.security_keys.for_choice(device)?;
+        let mut key = StoreKey::new(&selected, pin, &cancel);
         let setup = setup(&id, &header.slots);
         let enrolled = native::enroll(&mut key, &mut OsRandom, &keys, &setup, &label);
         let slot = enrolled.map_err(|error| failed(key, error.into()))?;
@@ -341,7 +349,11 @@ impl App {
     }
 
     /// Lets the connected security key open the store's new key. Blocks until it was touched.
-    pub fn rotate_key(&self, pin: Option<&str>) -> Result<RotationView, Failure> {
+    pub fn rotate_key(
+        &self,
+        pin: Option<&str>,
+        device: Option<&str>,
+    ) -> Result<RotationView, Failure> {
         let (_attempt, left, cancel) = {
             let store = self.unlocked()?;
             let cancel = self.request();
@@ -351,7 +363,8 @@ impl App {
                 cancel,
             )
         };
-        let mut key = StoreKey::new(&self.security_keys, pin, &cancel);
+        let selected = self.security_keys.for_choice(device)?;
+        let mut key = StoreKey::new(&selected, pin, &cancel);
         let touched = Target::slots(RP_ID, &left)
             .and_then(|targets| request_options(&mut OsRandom, RP_ID, &targets))
             .and_then(|options| key.get(&options))
@@ -382,16 +395,33 @@ impl App {
         self.connections.answer(pin);
     }
 
+    pub(crate) fn choose_sign_in_key(&self, id: String) {
+        self.connections.choose_key(id);
+    }
+
     /// Stops the host sign-in that waits for a security key.
     pub fn refuse_ask(&self) {
         self.connections.refuse();
     }
 
-    /// Reads the resident SSH keys of the one connected security key and keeps them to pick from.
-    pub fn find_keys(&self, pin: Option<&str>) -> Result<Vec<FoundKey>, Failure> {
+    pub(crate) fn security_key_choices(&self) -> Result<Vec<KeyChoice>, Failure> {
+        let cancel = self.request();
+        let _attempt = self.connections.track_key_request(&cancel)?;
+        Ok(self.security_keys.choices(&cancel)?)
+    }
+
+    /// Reads the resident SSH keys of the chosen device and keeps them to pick from.
+    pub fn find_keys(
+        &self,
+        pin: Option<&str>,
+        device: Option<&str>,
+    ) -> Result<Vec<FoundKey>, Failure> {
         drop(self.unlocked()?);
         let cancel = self.request();
-        let found = self.security_keys.residents(pin, &cancel)?;
+        let found = self
+            .security_keys
+            .for_choice(device)?
+            .residents(pin, &cancel)?;
         let views = found.iter().map(FoundKey::from).collect();
         // Held until they are kept, so a lock comes before the check or clears them after.
         let _store = self.unlocked()?;
@@ -428,6 +458,7 @@ impl App {
             self.cancel_request();
             guard(&self.credential_grant).take();
             self.connections.pause();
+            self.security_keys.clear_choices();
             if let Some(opened) = store.as_mut() {
                 opened.lock();
             }

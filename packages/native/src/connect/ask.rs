@@ -9,7 +9,7 @@ use ssh_key::PrivateKey;
 use zeroize::Zeroizing;
 
 use crate::connect::ConnectError;
-use crate::fido::{FidoError, SecurityKeys};
+use crate::fido::{FidoError, KeyChoice, SecurityKeys};
 
 const POLL: Duration = Duration::from_millis(100);
 
@@ -21,6 +21,7 @@ pub struct Ask {
     pub name: String,
     /// Why the key wants its PIN; `None` while it waits for a touch.
     pub pin: Option<String>,
+    pub(crate) choices: Vec<KeyChoice>,
 }
 
 struct Pending {
@@ -69,6 +70,15 @@ impl Asks {
         self.answered.notify_all();
     }
 
+    pub fn choose(&self, id: String) {
+        if let Some(pending) = self.pending().as_mut()
+            && pending.ask.choices.iter().any(|choice| choice.id == id)
+        {
+            pending.answer = Some(Zeroizing::new(id));
+        }
+        self.answered.notify_all();
+    }
+
     /// Ends the request that waits, and its sign-in with it.
     pub fn cancel(&self) {
         if let Some(pending) = self.pending().as_ref() {
@@ -88,7 +98,7 @@ impl Asks {
         self.pending().take();
     }
 
-    /// Waits for the PIN the current request asks for.
+    /// Waits for the PIN or device choice that the current request asks for.
     fn wait(&self, stop: &AtomicBool) -> Result<Zeroizing<String>, FidoError> {
         let mut pending = self.pending();
         loop {
@@ -138,19 +148,32 @@ impl Device {
     }
 
     fn request(&self, data: &[u8], stop: &Arc<AtomicBool>) -> Result<Vec<u8>, FidoError> {
-        let ask = |pin| Ask {
+        let ask = |pin, choices| Ask {
             host: self.host.0.clone(),
             name: self.host.1.clone(),
             pin,
+            choices,
         };
+        let mut keys = Arc::clone(&self.keys);
         let mut pin: Option<Zeroizing<String>> = None;
         loop {
-            self.asks.show(ask(None), stop);
+            self.asks.show(ask(None, Vec::new()), stop);
             let given = pin.as_ref().map(|pin| pin.as_str());
-            match self.keys.sign(&self.key, data, given, stop) {
+            match keys.sign(&self.key, data, given, stop) {
                 Some(Err(error)) if error.wants_pin() => {
-                    self.asks.show(ask(Some(error.to_string())), stop);
+                    if let Some(id) = error.pin_device() {
+                        keys = self.keys.for_choice(Some(id))?;
+                    }
+                    self.asks
+                        .show(ask(Some(error.to_string()), Vec::new()), stop);
                     pin = Some(self.asks.wait(stop)?);
+                }
+                Some(Err(FidoError::Several | FidoError::SelectionLost)) => {
+                    let choices = self.keys.choices(stop)?;
+                    self.asks.show(ask(None, choices), stop);
+                    let selected = self.asks.wait(stop)?;
+                    keys = self.keys.for_choice(Some(selected.as_str()))?;
+                    pin = None;
                 }
                 Some(result) => return result,
                 None => return Err(FidoError::Unknown),

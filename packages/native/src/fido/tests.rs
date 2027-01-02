@@ -66,7 +66,7 @@ fn asks_for_the_pin_and_counts_wrong_ones() {
     let key = SoftwareKey::new(Some(PIN));
     let (keys, _) = connected(&[&key]);
     let create = |pin| keys.create(&party(), &[], pin, &go);
-    assert!(matches!(create(None), Err(FidoError::PinNeeded)));
+    assert!(matches!(create(None), Err(FidoError::PinOn(_))));
     assert!(matches!(create(Some("12")), Err(FidoError::WrongPin(None))));
     assert_eq!(key.retries(), 8, "a PIN no key can have costs no try");
     assert!(matches!(
@@ -204,7 +204,7 @@ fn a_hidden_key_signs_after_the_pin() {
     let (keys, plugged) = connected(&[&device]);
     let key = device.ssh_key("ssh:work", true, true, 1).expect("key");
     let sign = |pin| keys.sign(&key, b"session", pin, &go).expect("a device's");
-    assert!(matches!(sign(None), Err(FidoError::PinNeeded)));
+    assert!(matches!(sign(None), Err(FidoError::PinOn(_))));
     assert!(matches!(sign(Some("1111")), Err(FidoError::WrongPin(_))));
     assert_eq!(
         verified_flags(&key, &sign(Some(PIN)).expect("signed")),
@@ -213,6 +213,31 @@ fn a_hidden_key_signs_after_the_pin() {
     // The PIN is never tried on a key that may be another one.
     plugged.plug(&SoftwareKey::new(Some("9999")));
     assert!(matches!(sign(Some(PIN)), Err(FidoError::Several)));
+}
+
+#[test]
+fn an_automatic_ssh_pin_prompt_cannot_move_to_a_replacement_device() {
+    let go = AtomicBool::new(false);
+    let device = SoftwareKey::new(Some(PIN));
+    let (keys, plugged) = connected(&[&device]);
+    let keys = Arc::new(keys);
+    let key = device.ssh_key("ssh:work", true, true, 1).expect("key");
+    let error = keys
+        .sign(&key, b"session", None, &go)
+        .expect("security key")
+        .expect_err("automatic PIN prompt");
+    let selected = keys
+        .for_choice(Some(error.pin_device().expect("prompt has a device")))
+        .expect("original handle");
+
+    plugged.unplug_all();
+    let replacement = SoftwareKey::new(Some("1357"));
+    plugged.plug(&replacement);
+    assert!(matches!(
+        selected.sign(&key, b"session", Some(PIN), &go),
+        Some(Err(FidoError::SelectionLost))
+    ));
+    assert_eq!(replacement.retries(), 8);
 }
 
 #[test]
@@ -229,7 +254,7 @@ fn lists_the_ssh_keys_of_a_device() {
     device.ssh_key("example.localhost", true, false, 4);
     assert!(matches!(
         keys.residents(None, &go),
-        Err(FidoError::PinNeeded)
+        Err(FidoError::PinOn(_))
     ));
     let found = keys.residents(Some(PIN), &go).expect("listed");
     let found: Vec<_> = found.into_iter().map(|found| found.key).collect();
