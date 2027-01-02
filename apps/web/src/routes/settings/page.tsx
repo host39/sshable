@@ -115,7 +115,9 @@ const Preferences: FC<PreferencesProps> = ({ initial, onSaved, triggers }) => {
         shortcuts: { pick: pick.trim(), repeat: repeat.trim() },
         clipboardSeconds: Number(seconds),
       });
-      onSaved(await api.settings());
+      const updated = await api.settings();
+      setControlPath(updated.controlPath);
+      onSaved(updated);
       setSaved({ panel, note: { text: "Saved.", error: false } });
     } catch (failure) {
       setSaved({ panel, note: { text: failureText(failure), error: true } });
@@ -137,7 +139,8 @@ const Preferences: FC<PreferencesProps> = ({ initial, onSaved, triggers }) => {
               required
             />
             <span className="hint font-normal">
-              Where the sockets go. Hosts already on keep theirs until turned off.
+              A filename such as %h.socket goes in ~/.ssh/sockets. Use %p or %r when hosts share an
+              address. Reconnect a host to use its new path.
             </span>
           </label>
           <label className="field-label">

@@ -55,11 +55,11 @@ SSHable is an offline vault and connection manager for one desktop OS account on
 
 ### F-007 Add, edit and remove a host
 
-**Supported**. Use a unique name up to 64 characters, host name or unbracketed IPv4/IPv6 address, user without spaces and port 1–65535 (default 22). Address and user cannot start with a dash. Password, one-time code, saved key and quick secrets are optional. TOTP accepts normalized base32 of at least 80 bits (SHA-1, 6 digits, 30 seconds by default) or an otpauth TOTP URI with SHA-1, SHA-256 or SHA-512, 6–8 digits and period 1–300 seconds. Edit each saved secret as keep, replace or clear without revealing it. Removal asks for confirmation and closes this host. Test editing only the port and verify its saved passwords remain set and undisclosed.
+**Supported**. Use a unique name up to 64 characters, host name or unbracketed IPv4/IPv6 address, user without spaces and port 1–65535 (default 22). Address and user cannot start with a dash. Password, one-time code, saved key and quick secrets are optional. Open each unused sign-in option only when you need it. TOTP accepts normalized base32 of at least 80 bits (SHA-1, 6 digits, 30 seconds by default) or an otpauth TOTP URI with SHA-1, SHA-256 or SHA-512, 6–8 digits and period 1–300 seconds. Edit each saved secret as keep, replace or clear without revealing it. Removal asks for confirmation and closes this host. Test editing only the port and verify its saved passwords remain set and undisclosed.
 
 ### F-008 Pin the server key and test safely
 
-**Supported**. Scan by address/port and display offered SHA-256 fingerprints for the user to compare. Accept only selected keys. A changed or unknown key fails before authentication secrets are offered. Test Connection uses form values in its own temporary socket and closes without saving. Adding trust to an existing record while reusing saved secrets needs store password; for a passwordless store re-enter kept password/OTP secret and clear or replace a kept SSH key. Test a new untrusted server and ensure wrong key shows its offered fingerprint and creates no usable connection.
+**Supported**. Scan by address and port and compare the offered SHA-256 fingerprints with the server. Keep the existing trusted set and add selected keys, or explicitly replace it with the selected set. A changed or unknown key fails before authentication secrets are offered. Test Connection uses form values in its own temporary socket and closes without saving. Adding trust to an existing record while reusing saved secrets requires the store password or a single-use verification with an enrolled store security key. Test a new untrusted server and ensure wrong key shows its offered fingerprint and creates no usable connection.
 
 ### F-009 Maintain shared SSH credentials
 
@@ -73,7 +73,7 @@ SSHable is an offline vault and connection manager for one desktop OS account on
 
 ### F-011 Configure safe control paths
 
-**Supported**. The per-machine default is `~/.ssh/sockets/%C`. Require an absolute path or ~/ and shared uniqueness through %C or host, port and user tokens. Accept documented tokens %C, %h, %n, %p, %r, %u and %%. SSHable never edits the user's OpenSSH config; set the same ControlPath there. The socket directory must be privately writable and owned by the user. Refuse a non-socket occupant instead of removing it, and report expanded paths too long for the OS including OpenSSH's temporary suffix. Linux socket path capacity is 107 bytes, macOS 103 bytes; master startup also needs its extra 17 characters. A terminal using another alias or local hostname hash gets a different socket.
+**Supported**. The per-machine default is `~/.ssh/sockets/%C`. Accept an absolute path, a path starting with `~/`, or a filename such as `%h.socket` under the default socket directory. Use a supported connection token and reject resolved paths that collide. Set the same [ControlPath](control-path.md) in the terminal's OpenSSH configuration. The socket directory must be privately writable and owned by the user. Refuse a non-socket occupant instead of removing it, and report expanded paths too long for the OS including OpenSSH's temporary suffix. Linux socket path capacity is 107 bytes, macOS 103 bytes; master startup also needs its extra 17 characters. A terminal using another alias or local hostname hash gets a different socket.
 
 ### F-012 Reconnect enabled hosts and communicate failures
 

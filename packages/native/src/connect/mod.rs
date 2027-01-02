@@ -46,7 +46,7 @@ use crate::connect::owned::{OwnedMaster, Ownership};
 use crate::connect::peer::Peer;
 use crate::connect::watch::Watch;
 use crate::control::{
-    ControlError, ControlPath, Target, local_command, open_control_socket, secure,
+    ControlError, ControlPath, Target, local_command, open_control_socket, secure, socket_identity,
 };
 use crate::fido::{FidoError, SecurityKeys};
 use crate::folders;
@@ -118,6 +118,7 @@ struct Shared {
     attempts: Attempts,
     /// Enabled hosts by id. The watcher waits on `signal` with this lock.
     hosts: Mutex<HashMap<String, Entry>>,
+    socket_claims: Arc<Mutex<HashMap<PathBuf, String>>>,
     signal: Condvar,
     /// Set by [`Connections::check`] until the watcher acts on it.
     checked: AtomicBool,
@@ -189,11 +190,27 @@ enum Job {
 
 struct Master {
     child: Child,
+    _claim: Box<SocketClaim>,
     #[cfg(target_os = "linux")]
     _owned: OwnedMaster,
     control: ControlPath,
     target: Target,
     path: PathBuf,
+}
+
+/// Reserves a resolved path through authentication and the lifetime of its master.
+struct SocketClaim {
+    paths: Arc<Mutex<HashMap<PathBuf, String>>>,
+    path: PathBuf,
+}
+
+impl Drop for SocketClaim {
+    fn drop(&mut self) {
+        self.paths
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.path);
+    }
 }
 
 /// One worker's host and job.
@@ -365,6 +382,7 @@ impl Connections {
             asks: Arc::default(),
             attempts: Attempts::default(),
             hosts: Mutex::new(HashMap::new()),
+            socket_claims: Arc::default(),
             signal: Condvar::new(),
             checked: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -843,6 +861,26 @@ impl Shared {
         Ok(login)
     }
 
+    fn claim_socket(&self, path: &Path, name: &str) -> Result<SocketClaim, ControlError> {
+        let path = socket_identity(path);
+        let mut paths = self
+            .socket_claims
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(first) = paths.get(&path) {
+            return Err(ControlError::Collision {
+                path,
+                first: first.clone(),
+                second: name.to_owned(),
+            });
+        }
+        paths.insert(path.clone(), name.to_owned());
+        Ok(SocketClaim {
+            paths: Arc::clone(&self.socket_claims),
+            path,
+        })
+    }
+
     fn sign_in(
         &self,
         login: Login,
@@ -864,6 +902,7 @@ impl Shared {
             host_keys,
         } = login;
         let path = control.prepare(&target)?;
+        let claim = self.claim_socket(&path, &host.1)?;
         if path.exists() {
             return Err(ConnectError::AlreadyOpen(path));
         }
@@ -977,6 +1016,7 @@ impl Shared {
         if outcome == Outcome::Up {
             return Ok(Master {
                 child,
+                _claim: Box::new(claim),
                 #[cfg(target_os = "linux")]
                 _owned: owned,
                 control: control.clone(),
@@ -1119,6 +1159,12 @@ impl ConnectError {
     /// sent again and again can lock the account on the server. Nor is a security key that no one
     /// touched, which would blink for an absent person.
     fn retry(&self) -> bool {
+        if matches!(
+            self,
+            Self::Control(ControlError::Collision { .. } | ControlError::TooLong(_))
+        ) {
+            return false;
+        }
         matches!(
             self,
             Self::SignInFailed
