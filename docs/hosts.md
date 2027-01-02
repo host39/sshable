@@ -27,8 +27,8 @@ Keys are stored once and picked by hosts, so one key serves several hosts. A key
 | OpenSSH key | The private key file as imported, and its passphrase when it has one | Importing a file: an encrypted key must open with the given passphrase; DSA is refused |
 | Generated key | A new Ed25519 key | **Generate**: the list shows its public key to copy into the server's `authorized_keys` |
 | FIDO2 security key (`sk-*`) | The handle file; the private key stays on the device | Importing the `id_*_sk` file. SSHable signs on the device and can read resident keys from it ([security keys](security-keys.md)) |
-| PIV or PKCS#11 token | The provider library path, the token key's public key and, optionally, its PIN | The form; `ssh` signs through `PKCS11Provider` |
+| PIV or PKCS#11 token | The provider library path, the token key's public key and, optionally, its PIN | The form. Confirm with the store password or an enrolled store security key. OpenSSH loads the provider library, so choose one you trust |
 
 ## Test Connection
 
-`scan` runs `ssh-keyscan` against the address and port and returns each offered host key with its SHA-256 fingerprint. The person accepts the ones they recognise and the form saves them as the host's host keys. Then `Connections::test` signs in once with the form's credentials, built by `Body::draft` without saving, and closes the connection ([connections](connections.md)).
+`scan` runs `ssh-keyscan` against the address and port and returns each offered host key with its SHA-256 fingerprint. The person accepts the ones they recognise and the form saves them as the host's host keys. Test Connection signs in once with the form's credentials and closes the connection without saving ([connections](connections.md)). If you add a trusted key to an existing host and keep stored sign-in credentials, Test Connection and Save ask for the store password. On a store with no password, re-enter the host password and one-time code secret and clear or replace the selected SSH key if you were keeping it.

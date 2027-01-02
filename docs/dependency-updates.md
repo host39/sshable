@@ -28,3 +28,9 @@ The change that sets the version to `1.0.0` also sets every value in the third c
 3. After a local `make update`, look up the publication time of every crate version that changed in `Cargo.lock` (crates.io lists it on each version page). Revert any crate younger than four days with `cargo update -p <crate> --precise <older version>`.
 
 A fix skips the wait only when the advisory is rated Critical and the repository uses an affected version. Link the official advisory in the PR. Record the affected range, the fixed version and how the vulnerable path was checked. Update only the affected package to the smallest fixed version. Dependabot security updates ignore the wait. For a local pnpm update, add the package to `minimumReleaseAgeExclude` in `pnpm-workspace.yaml` and remove the entry in the same PR.
+
+## Linux AppImage tools
+
+The release workflow builds the .deb in a separate job. The AppImage job downloads the upstream tools named in [appimage-tools.lock](../scripts/appimage-tools.lock), checks every SHA-256 digest, and gives the bundler a fresh tool cache. It runs the bundler without network access and fails if it attempts a download.
+
+When upgrading the Tauri CLI or intentionally refreshing an AppImage tool, compare the new bundler's embedded version, download URLs, and cache paths with the manifest and staging script. Confirm the asset digests against the upstream release metadata, verify the downloaded bytes separately, and review the changes before updating the pins. Verify that a wrong digest prevents cache installation and that the Linux release workflow builds the AppImage without download messages.

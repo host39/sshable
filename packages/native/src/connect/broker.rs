@@ -21,18 +21,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
 use crate::connect::peer::{Peer, parent_of};
-use crate::store::Totp;
+use crate::store::{Totp, fingerprint, normalize};
 
 /// The longest request a helper may send: a prompt, in bytes.
 const REQUEST_LIMIT: u64 = 4096;
-/// The longest prompt text kept for the person when SSHable refuses it, in characters.
-const PROMPT_LENGTH: usize = 200;
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// How `ssh` asks for a PKCS#11 token's PIN, exactly.
 const PIN_PROMPT: &str = "Enter PIN for ";
 
 /// The secrets one master may be given, wiped when its sign-in ends.
 pub(crate) struct Session {
+    pub cancel: Arc<AtomicBool>,
     pub password: Option<Zeroizing<String>>,
     pub totp: Option<Zeroizing<Totp>>,
     pub pin: Option<Zeroizing<String>>,
@@ -47,8 +46,16 @@ pub(crate) struct Notes {
     pub passwords: u8,
     pub codes: u8,
     pub pins: u8,
-    /// The text of a prompt SSHable did not answer.
-    pub refused: Option<String>,
+    /// The broker declined a request for a sign-in answer.
+    pub refused: bool,
+    /// An untrusted public key for this connection, as supplied by OpenSSH.
+    pub untrusted_key: Option<String>,
+}
+
+impl Notes {
+    pub(super) fn sent_secret(&self) -> bool {
+        self.passwords != 0 || self.codes != 0 || self.pins != 0
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -62,7 +69,7 @@ enum Prompt {
 pub(crate) struct Broker {
     path: PathBuf,
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 struct Shared {
@@ -102,7 +109,7 @@ impl Broker {
         Ok(Self {
             path,
             shared,
-            thread: Some(thread),
+            thread: Mutex::new(Some(thread)),
         })
     }
 
@@ -113,6 +120,12 @@ impl Broker {
     /// Starts `command` and registers its secrets under its process id before any helper can ask.
     pub fn spawn(&self, command: &mut Command, session: Session) -> io::Result<Child> {
         let mut sessions = self.shared.sessions();
+        if self.shared.stop.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "SSH broker closed",
+            ));
+        }
         let child = command.spawn()?;
         sessions.insert(child.id(), session);
         Ok(child)
@@ -126,18 +139,28 @@ impl Broker {
             .map(|session| session.notes)
             .unwrap_or_default()
     }
-}
-
-impl Drop for Broker {
-    fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Release);
+    pub fn close(&self) {
+        if self.shared.stop.swap(true, Ordering::AcqRel) {
+            return;
+        }
         // Wakes the blocking accept so the thread sees the flag.
         drop(UnixStream::connect(&self.path));
-        if let Some(thread) = self.thread.take() {
+        let thread = self
+            .thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(thread) = thread {
             let _ = thread.join();
         }
         let _ = fs::remove_file(&self.path);
         self.shared.sessions().clear();
+    }
+}
+
+impl Drop for Broker {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -185,7 +208,16 @@ impl Shared {
 
 impl Session {
     fn answer(&mut self, kind: &str, prompt: &str) -> Option<Zeroizing<String>> {
+        if self.cancel.load(Ordering::Acquire) {
+            return None;
+        }
         if kind == "known" {
+            if let Some(("HOSTNAME" | "ADDRESS", offered)) = prompt.split_once('\n')
+                && let Some(key) = normalize(offered)
+                && !self.host_keys.contains(&key)
+            {
+                self.notes.untrusted_key = fingerprint(&key);
+            }
             let mut lines = Zeroizing::new(String::new());
             for key in &self.host_keys {
                 // One master asks only for its own host, so any name matches.
@@ -207,9 +239,7 @@ impl Session {
             ),
             Prompt::Unknown => None,
         };
-        if answer.is_none() && self.notes.refused.is_none() {
-            self.notes.refused = Some(prompt.trim().chars().take(PROMPT_LENGTH).collect());
-        }
+        self.notes.refused |= answer.is_none();
         answer
     }
 }
@@ -283,6 +313,7 @@ mod tests {
 
     fn session() -> Session {
         Session {
+            cancel: Arc::default(),
             password: Some(Zeroizing::new("hunter2".to_owned())),
             totp: Some(Zeroizing::new(
                 Totp::parse("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").expect("totp"),
@@ -338,23 +369,15 @@ mod tests {
         assert_eq!(code.len(), 6);
         assert!(session.answer("ask", "Password: ").is_none());
         assert_eq!(session.notes.passwords, 2);
-        assert!(session.notes.refused.is_some());
+        assert!(session.notes.refused);
     }
 
     #[test]
-    fn refuses_unknown_prompts_and_keeps_their_text() {
+    fn refuses_unknown_prompts_without_retaining_their_text() {
         let mut session = session();
-        assert!(
-            session
-                .answer("ask", "Enter passphrase for key: ")
-                .is_none()
-        );
-        assert!(session.answer("ask", "PIN: ").is_none());
-        assert_eq!(
-            session.notes.refused.as_deref(),
-            Some("Enter passphrase for key:")
-        );
-        assert!(session.answer("other", "").is_none());
+        assert!(session.answer("ask", "Favorite color?").is_none());
+        assert!(session.notes.refused);
+        assert!(!session.notes.sent_secret());
     }
 
     #[test]
@@ -372,6 +395,17 @@ mod tests {
             .answer("ask", "Enter PIN for 'SoftHSM token': ")
             .expect("pin");
         assert_eq!(pin.as_str(), "123456");
+    }
+
+    #[test]
+    fn records_the_offered_public_key_from_the_host_check() {
+        let mut session = session();
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICY97hskNLsrWumY0W4NZjWIgUMCqgsBSYDzZO413CPG";
+        session.answer("known", &format!("ORDER\n{key}"));
+        assert!(session.notes.untrusted_key.is_none());
+        session.answer("known", &format!("HOSTNAME\n{key}"));
+        assert_eq!(session.notes.untrusted_key, crate::store::fingerprint(key));
     }
 
     #[test]

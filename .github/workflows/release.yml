@@ -10,6 +10,8 @@ on:
   pull_request:
     paths:
       - ".github/workflows/release.yml"
+      - "scripts/appimage-tools.sh"
+      - "scripts/appimage-tools.lock"
       - "apps/dca/tauri.conf.json"
       - "apps/dca/Cargo.toml"
       - "apps/dca/src/main.rs"
@@ -28,10 +30,14 @@ permissions:
 
 jobs:
   build:
-    name: Build the Linux packages
+    name: Build Linux ${{ matrix.bundle }}
     # The oldest supported Ubuntu LTS: the AppImage runs on systems with this glibc or newer.
     runs-on: ubuntu-22.04
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        bundle: [deb, appimage]
     env:
       CARGO_TERM_COLOR: always
     steps:
@@ -63,16 +69,43 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build the .deb and the AppImage
-        run: make deb
+      - name: Build the desktop binary
+        run: |
+          pnpm --filter @sshable/web build
+          pnpm --filter @sshable/dca tauri build --no-bundle
 
-      - name: Keep the packages
+      - name: Build the .deb
+        if: matrix.bundle == 'deb'
+        run: pnpm --filter @sshable/dca tauri bundle --bundles deb
+
+      - name: Verify AppImage tools
+        if: matrix.bundle == 'appimage'
+        env:
+          XDG_CACHE_HOME: ${{ runner.temp }}/sshable-appimage-cache
+        run: bash scripts/appimage-tools.sh "$XDG_CACHE_HOME/tauri" scripts/appimage-tools.lock
+
+      - name: Build the AppImage without network access
+        if: matrix.bundle == 'appimage'
+        env:
+          XDG_CACHE_HOME: ${{ runner.temp }}/sshable-appimage-cache
+        run: |
+          set -o pipefail
+          sudo --preserve-env=HOME,CARGO_HOME,RUSTUP_HOME unshare --net \
+            setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups --no-new-privs -- \
+            env "PATH=$PATH" "XDG_CACHE_HOME=$XDG_CACHE_HOME" CARGO_NET_OFFLINE=true \
+            "LDAI_RUNTIME_FILE=$XDG_CACHE_HOME/tauri/runtime-x86_64" \
+            pnpm --filter @sshable/dca tauri bundle --verbose --bundles appimage \
+            2>&1 | tee "$RUNNER_TEMP/sshable-appimage.log"
+          if grep -E 'Downloading|Download of AppImage plugin failed' "$RUNNER_TEMP/sshable-appimage.log"; then
+            echo "The AppImage bundler attempted a download." >&2
+            exit 1
+          fi
+
+      - name: Keep the package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sshable-linux
-          path: |
-            target/release/bundle/deb/*.deb
-            target/release/bundle/appimage/*.AppImage
+          name: sshable-linux-${{ matrix.bundle }}
+          path: target/release/bundle/${{ matrix.bundle }}/*.${{ matrix.bundle == 'deb' && 'deb' || 'AppImage' }}
           if-no-files-found: error
           retention-days: 14
 
@@ -90,24 +123,36 @@ jobs:
       - name: Fetch the packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: sshable-linux
+          name: sshable-linux-deb
+          path: deb
 
       - name: Install the .deb
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y ./deb/*.deb xvfb xauth
 
-      # A clean start: the app runs until stopped (exit 124 from timeout) and logs no failure.
-      - name: Start the app
+      - name: Start the app and quit with SIGTERM
         run: |
-          export XDG_RUNTIME_DIR=/tmp/runtime
-          mkdir -m 0700 -p "$XDG_RUNTIME_DIR"
-          set +e
-          timeout 20 xvfb-run -a sshable > app.log 2>&1
-          code=$?
-          set -e
-          cat app.log
-          test "$code" -eq 124
+          export XDG_RUNTIME_DIR
+          XDG_RUNTIME_DIR=$(mktemp -d)
+          trap 'cat app.log; rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
+          timeout --kill-after=5s 30s xvfb-run -a bash -euc '
+            sshable > app.log 2>&1 &
+            pid=$!
+            trap "kill -KILL $pid 2>/dev/null || true" EXIT
+            broker="$XDG_RUNTIME_DIR/sshable/broker.sock"
+            for _ in {1..50}; do
+              [[ -S "$broker" ]] && break
+              kill -0 "$pid"
+              sleep 0.2
+            done
+            test -S "$broker"
+            sleep 2
+            kill -TERM "$pid"
+            wait "$pid"
+            trap - EXIT
+            test ! -e "$broker"
+          '
           ! grep -E "native\.(app|connections)\.failed|panicked" app.log
 
   build-macos:
@@ -211,7 +256,14 @@ jobs:
       - name: Fetch the packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: sshable-linux
+          name: sshable-linux-deb
+          path: deb
+
+      - name: Fetch the AppImage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sshable-linux-appimage
+          path: appimage
 
       - name: Fetch the disk image
         if: needs.install-macos.result == 'success'

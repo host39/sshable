@@ -9,9 +9,11 @@ use rsauth::vault::prf::{Asserted, Target};
 use rsauth::vault::{Keys, OsRandom, RecoveryKey, Secret, Slot, SlotKind, new_id};
 use zeroize::Zeroizing;
 
+use sha2::{Digest, Sha256};
+
 use crate::store::file::{FORMAT, StoreFile};
 use crate::store::{
-    Open, RECOVERY_LABEL, Store, StoreError, encode, password_slot, seal, write_store,
+    Open, RECOVERY_LABEL, SeenWarning, Store, StoreError, encode, password_slot, seal, write_store,
 };
 
 /// A rotation under way.
@@ -122,7 +124,7 @@ impl Store {
 
     /// Writes the store under the new key, over the previous copy too.
     fn finish_rotation(&mut self) -> Result<Option<Zeroizing<String>>, StoreError> {
-        let seen = self.seen.get(&self.file.store)?;
+        let seen = self.checked_epoch(false)?;
         let open = self.open.as_mut().ok_or(StoreError::Locked)?;
         let Rotation {
             keys,
@@ -154,8 +156,37 @@ impl Store {
             body: seal(&keys, &self.file.store, &vault, &open.body)?,
             vault,
         };
-        write_store(&self.path, &encode(&file)?, true)?;
+        let bytes = encode(&file)?;
+        // Persist the newly accepted key before publishing a file under it. If the write fails,
+        // an older key must not remain silently accepted after a restart.
+        self.check_revision()?;
+        let preserved = self
+            .seen
+            .replace(&file.store, file.vault.epoch, &file.vault.kid)
+            .map_err(|error| {
+                tracing::warn!(kind = ?error.kind(), "native.store.rotation.history-write-failed");
+                StoreError::Invalid(
+                    "SSHable could not save seen.json. The store key was not changed.",
+                )
+            })?;
+        if let Err(error) = write_store(&self.path, &bytes, true, Some(self.revision)) {
+            if self.check_revision().is_ok()
+                && let Err(history_error) = self.seen.replace(
+                    &self.file.store,
+                    self.file.vault.epoch,
+                    &self.file.vault.kid,
+                )
+            {
+                tracing::warn!(kind = ?history_error.kind(), "native.store.rotation.history-restore-failed");
+            }
+            return Err(error);
+        }
         self.file = file;
+        self.revision = Sha256::digest(&bytes).into();
+        self.reset_seen = false;
+        if let Some(path) = preserved {
+            self.seen_warning = Some(SeenWarning::Preserved(path));
+        }
         // The old pages are unlocked before the new ones are locked, as in `Open::pin`.
         if let Some(mut old) = self.open.take() {
             let body = std::mem::take(&mut old.body);

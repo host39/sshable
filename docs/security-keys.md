@@ -19,6 +19,10 @@ A FIDO2 security key can unlock the store beside the password (#15, [ADR-002](ad
 - Up to 10 keys. The last way in cannot be removed, and the password only goes while two keys stay.
 - A copy of the store made before a key was removed still opens with that key, and gives away the data key. After losing a key, remove it and use Rotate Store Key, so that nothing saved later opens with it.
 
+SSHable remembers the accepted store key after a rotation. It asks before opening a file with a different key, even when the file has a newer epoch. If you rotated on another computer, choose **Open Anyway** only after checking that you have the expected copy.
+
+For a passwordless store, touch an existing store security key before adding a password, making a recovery key, or enrolling another security key. Confirm each change separately.
+
 ## Sign In to Hosts
 
 A host whose key is an `sk-ssh-ed25519` or `sk-ecdsa-sha2-nistp256` key signs in on the device.
@@ -48,6 +52,8 @@ None: macOS lets apps use USB security keys without a permission. Touch ID and p
 1. SSHable lists the FIDO devices and asks each silently whether it holds one of the store's credentials, so only the right key blinks. Keys that demand verification for every request come last, and when several of those are connected SSHable asks to leave only one, since a PIN tried on the wrong key costs it a try.
 2. The key's `hmac-secret` output for the slot's salt unwraps the store's data key (RSAuth's vault). It never leaves the Rust process.
 3. One request runs at a time. It ends after 60 seconds without an answer, on Cancel, and when the store locks or another store opens.
+
+Locking the store cancels a pending SSH touch or PIN request, including when using Test Connection. SSHable waits up to two seconds for sign-in cleanup.
 
 ## Tests
 

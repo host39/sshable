@@ -1,4 +1,4 @@
-import { api, failureText, isRollback } from "@web/api";
+import { api, failureText } from "@web/api";
 import Button from "@web/components/Button/Button";
 import { useStatus } from "@web/status/StatusProvider";
 import { type FC, type FormEvent, useState } from "react";
@@ -6,11 +6,11 @@ import { type FC, type FormEvent, useState } from "react";
 type RecoverProps = {
   /** The file is an older copy and the person was told so: recovering opens it anyway. */
   anyway: boolean;
-  onRollback: () => void;
+  onFailure: (failure: unknown) => void;
 };
 
 /** Opens the store with its recovery key and sets a new password. */
-export const Recover: FC<RecoverProps> = ({ anyway, onRollback }) => {
+export const Recover: FC<RecoverProps> = ({ anyway, onFailure }) => {
   const { refresh } = useStatus();
   const [shown, setShown] = useState(false);
   const [key, setKey] = useState("");
@@ -31,9 +31,7 @@ export const Recover: FC<RecoverProps> = ({ anyway, onRollback }) => {
       await api.recover(key, next, anyway);
       await refresh();
     } catch (failure) {
-      if (isRollback(failure)) {
-        onRollback();
-      }
+      onFailure(failure);
       setError(failureText(failure));
     } finally {
       setBusy(false);

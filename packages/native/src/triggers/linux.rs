@@ -7,15 +7,25 @@
 //! | Screen lock | the logind session's `LockedHint` turning true, and its `Lock` signal |
 //! | Idle | GNOME's Mutter idle monitor, else `org.freedesktop.ScreenSaver.GetSessionIdleTime`, else the logind session's `IdleHint` |
 //!
-//! A source the desktop lacks is logged once and skipped; the others keep working.
+//! Idle source discovery continues while the desktop has no working source.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use rustix::time::{ClockId, clock_gettime};
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{OwnedFd, OwnedObjectPath};
+use zbus::MatchRule;
+use zbus::blocking::connection::Builder as ConnectionBuilder;
+use zbus::blocking::fdo::DBusProxy;
+use zbus::blocking::proxy::Builder as ProxyBuilder;
+use zbus::blocking::{Connection, MessageIterator, Proxy};
+use zbus::message::{Message, Type};
+use zbus::names::BusName;
+use zbus::proxy::CacheProperties;
+use zbus::zvariant::{OwnedFd, OwnedObjectPath, OwnedValue};
 
-use crate::triggers::{IDLE_POLL, Trigger, idle};
+use crate::triggers::{Availability, IDLE_POLL, LockMonitor, Trigger, idle};
+
+const DBUS_METHOD_TIMEOUT: Duration = Duration::from_secs(2);
 
 const LOGIND: &str = "org.freedesktop.login1";
 const MANAGER_PATH: &str = "/org/freedesktop/login1";
@@ -29,86 +39,225 @@ const USER: &str = "org.freedesktop.login1.User";
 pub fn watch_locks(
     timeout: impl Fn() -> Option<Duration> + Send + 'static,
     lock: impl Fn(Trigger) + Send + Sync + Clone + 'static,
+    monitor: Arc<LockMonitor>,
 ) {
     let sleeping = lock.clone();
-    spawn("sleep", move || {
-        let system = Connection::system()?;
-        let manager = Proxy::new(&system, LOGIND, MANAGER_PATH, MANAGER)?;
-        let events = manager
-            .receive_signal("PrepareForSleep")?
+    watch_system("sleep", Arc::clone(&monitor), 0, move |report| {
+        let system = ConnectionBuilder::system()?
+            .method_timeout(DBUS_METHOD_TIMEOUT)
+            .build()?;
+        let manager = Proxy::new(&system, logind_owner(&system)?, MANAGER_PATH, MANAGER)?;
+        let events = logind_events(&system, &manager, MANAGER, "PrepareForSleep")?
             .filter_map(|message| message.body().deserialize::<bool>().ok());
+        report(Availability::DesktopDependent);
         let inhibit = || {
-            manager
+            let delay = manager
                 .call::<_, _, OwnedFd>(
                     "Inhibit",
                     &("sleep", "SSHable", "Lock the store before sleep", "delay"),
                 )
                 .inspect_err(|error| tracing::warn!(error = %error, "native.lock.inhibit-failed"))
-                .ok()
+                .ok();
+            report(if delay.is_some() {
+                Availability::Available
+            } else {
+                Availability::DesktopDependent
+            });
+            delay
         };
         sleep(events, inhibit, &sleeping);
         Ok(())
     });
     let locking = lock.clone();
-    spawn("screen-lock", move || {
-        let system = Connection::system()?;
+    watch_system("screen-lock", Arc::clone(&monitor), 1, move |report| {
+        let system = ConnectionBuilder::system()?
+            .method_timeout(DBUS_METHOD_TIMEOUT)
+            .build()?;
         let session = session(&system)?;
-        let hints = session
-            .receive_property_changed::<bool>("LockedHint")
-            .filter_map(|change| change.get().ok());
-        screen(hints, &locking);
+        let hints = logind_events(
+            &system,
+            &session,
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+        )?
+        .filter_map(|message| {
+            let (interface, changed, invalidated) = message
+                .body()
+                .deserialize::<(
+                    String,
+                    std::collections::HashMap<String, OwnedValue>,
+                    Vec<String>,
+                )>()
+                .ok()?;
+            if interface != SESSION {
+                return None;
+            }
+            if let Some(value) = changed.get("LockedHint") {
+                return bool::try_from(value).ok();
+            }
+            if invalidated.iter().any(|name| name == "LockedHint") {
+                return session.get_property::<bool>("LockedHint").ok();
+            }
+            None
+        });
+        report(Availability::DesktopDependent);
+        screen(hints, &|trigger| {
+            report(Availability::Available);
+            locking(trigger);
+        });
         Ok(())
     });
     let requested = lock.clone();
-    spawn("lock-request", move || {
-        let system = Connection::system()?;
+    watch_system("lock-request", Arc::clone(&monitor), 2, move |report| {
+        let system = ConnectionBuilder::system()?
+            .method_timeout(DBUS_METHOD_TIMEOUT)
+            .build()?;
         let session = session(&system)?;
-        let requests = session.receive_signal("Lock")?.map(|_| true);
-        screen(requests, &requested);
+        let requests = logind_events(&system, &session, SESSION, "Lock")?.map(|_| true);
+        report(Availability::DesktopDependent);
+        screen(requests, &|trigger| {
+            report(Availability::Available);
+            requested(trigger);
+        });
         Ok(())
     });
-    spawn("idle", move || {
-        let reader = Idle::find()?;
+    let idle_monitor = Arc::clone(&monitor);
+    if !spawn("idle", move || {
+        let mut source = None;
         let readings = std::iter::from_fn(|| {
             std::thread::sleep(IDLE_POLL);
-            Some(reader.read())
+            let reading = poll_idle(
+                &mut source,
+                Idle::find_desktop,
+                Idle::find_logind,
+                Idle::read,
+            );
+            let availability = match source {
+                Some(IdleSource::Desktop(_)) => Availability::Available,
+                Some(IdleSource::Fallback(_)) => Availability::DesktopDependent,
+                None => Availability::Unavailable,
+            };
+            publish(&idle_monitor, 3, "idle", availability);
+            Some(reading)
         })
         .flatten()
         .map(|reading| (reading, timeout()));
         idle(readings, &lock);
-        Ok(())
-    });
+    }) {
+        publish(&monitor, 3, "idle", Availability::Unavailable);
+    }
 }
 
-/// Runs one trigger source on a named thread and logs when the desktop does not offer it.
-fn spawn(name: &'static str, source: impl FnOnce() -> zbus::Result<()> + Send + 'static) {
-    let started = std::thread::Builder::new()
-        .name(format!("sshable-{name}"))
-        .spawn(move || {
-            if let Err(error) = source() {
-                tracing::warn!(source = name, error = %error, "native.lock.trigger-unavailable");
-            }
-        });
-    if let Err(error) = started {
-        tracing::warn!(source = name, error = %error, "native.lock.trigger-failed");
+fn publish(monitor: &LockMonitor, slot: usize, name: &str, availability: Availability) {
+    let mut sources = monitor
+        .sources
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if sources[slot] != availability {
+        sources[slot] = availability;
+        if availability == Availability::Unavailable {
+            tracing::warn!(source = name, "native.lock.trigger-unavailable");
+        }
     }
+}
+
+/// Retry when the system bus is missing or an existing subscription ends.
+fn watch_system(
+    name: &'static str,
+    monitor: Arc<LockMonitor>,
+    slot: usize,
+    watch: impl Fn(&dyn Fn(Availability)) -> zbus::Result<()> + Send + 'static,
+) {
+    let worker = Arc::clone(&monitor);
+    if !spawn(name, move || {
+        let report = |value| publish(&worker, slot, name, value);
+        loop {
+            let _ = watch(&report);
+            report(Availability::Unavailable);
+            std::thread::sleep(IDLE_POLL);
+        }
+    }) {
+        publish(&monitor, slot, name, Availability::Unavailable);
+    }
+}
+
+fn spawn(name: &'static str, job: impl FnOnce() + Send + 'static) -> bool {
+    std::thread::Builder::new()
+        .name(format!("sshable-{name}"))
+        .spawn(job)
+        .inspect_err(
+            |error| tracing::warn!(source = name, error = %error, "native.lock.trigger-failed"),
+        )
+        .is_ok()
+}
+
+/// Listen to a particular logind instance and end the stream when that owner leaves.
+fn logind_events(
+    system: &Connection,
+    proxy: &Proxy<'_>,
+    interface: &'static str,
+    member: &'static str,
+) -> zbus::Result<impl Iterator<Item = Message> + use<>> {
+    let messages = MessageIterator::from(system);
+    let bus = DBusProxy::new(system)?;
+    let ownership = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender("org.freedesktop.DBus")?
+        .interface("org.freedesktop.DBus")?
+        .member("NameOwnerChanged")?
+        .path("/org/freedesktop/DBus")?
+        .add_arg(LOGIND)?
+        .build();
+    bus.add_match_rule(ownership.clone())?;
+    let owner = bus.get_name_owner(BusName::try_from(LOGIND)?)?;
+    if proxy.destination().as_str() != owner.as_str() {
+        return Err(zbus::Error::Failure(
+            "logind changed owners during discovery".to_owned(),
+        ));
+    }
+    let signal = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender(proxy.destination().to_owned())?
+        .interface(interface)?
+        .member(member)?
+        .path(proxy.path().to_owned())?
+        .build();
+    bus.add_match_rule(signal.clone())?;
+    Ok(messages
+        .map_while(Result::ok)
+        .take_while(move |message| !ownership.matches(message).unwrap_or(false))
+        .filter(move |message| signal.matches(message).unwrap_or(false)))
 }
 
 /// The logind session SSHable runs in, or the user's display session when SSHable runs outside
 /// one (started by a user service).
 fn session(system: &Connection) -> zbus::Result<Proxy<'static>> {
-    let manager = Proxy::new(system, LOGIND, MANAGER_PATH, MANAGER)?;
-    let path = match manager.call::<_, _, OwnedObjectPath>("GetSessionByPID", &(std::process::id()))
-    {
-        Ok(path) => path,
+    let owner = logind_owner(system)?;
+    let path = session_path(system, &owner)?;
+    ProxyBuilder::<Proxy>::new(system)
+        .destination(owner)?
+        .path(path)?
+        .interface(SESSION)?
+        .cache_properties(CacheProperties::No)
+        .build()
+}
+
+fn logind_owner(system: &Connection) -> zbus::Result<String> {
+    let bus = DBusProxy::new(system)?;
+    Ok(bus.get_name_owner(BusName::try_from(LOGIND)?)?.to_string())
+}
+
+fn session_path(system: &Connection, owner: &str) -> zbus::Result<OwnedObjectPath> {
+    let manager = Proxy::new(system, owner.to_owned(), MANAGER_PATH, MANAGER)?;
+    match manager.call::<_, _, OwnedObjectPath>("GetSessionByPID", &(std::process::id())) {
+        Ok(path) => Ok(path),
         Err(_) => {
             let user = manager
                 .call::<_, _, OwnedObjectPath>("GetUser", &(rustix::process::getuid().as_raw()))?;
-            let user = Proxy::new(system, LOGIND, user, USER)?;
-            user.get_property::<(String, OwnedObjectPath)>("Display")?.1
+            let user = Proxy::new(system, owner.to_owned(), user, USER)?;
+            Ok(user.get_property::<(String, OwnedObjectPath)>("Display")?.1)
         }
-    };
-    Proxy::new(system, LOGIND, path, SESSION)
+    }
 }
 
 /// Locks on each `PrepareForSleep(true)` and only then releases the delay inhibitor, so the
@@ -148,35 +297,93 @@ enum Idle {
     Logind(Proxy<'static>),
 }
 
+/// The logind hint is a fallback. Prefer a desktop source as soon as it answers,
+/// and discard a reader that no longer responds so a restarted service can be found.
+enum IdleSource<R> {
+    Desktop(R),
+    Fallback(R),
+}
+
+fn poll_idle<R>(
+    source: &mut Option<IdleSource<R>>,
+    desktop: impl FnOnce() -> Option<(R, Duration)>,
+    fallback: impl FnOnce() -> Option<(R, Duration)>,
+    read: impl Fn(&R) -> Option<Duration>,
+) -> Option<Duration> {
+    if let Some(IdleSource::Desktop(reader)) = source
+        && let Some(reading) = read(reader)
+    {
+        return Some(reading);
+    }
+    if let Some((reader, reading)) = desktop() {
+        *source = Some(IdleSource::Desktop(reader));
+        return Some(reading);
+    }
+    if let Some(IdleSource::Fallback(reader)) = source
+        && let Some(reading) = read(reader)
+    {
+        return Some(reading);
+    }
+    *source = None;
+    let (reader, reading) = fallback()?;
+    *source = Some(IdleSource::Fallback(reader));
+    Some(reading)
+}
+
 impl Idle {
-    /// The first source that answers.
-    fn find() -> zbus::Result<Self> {
-        let bus = Connection::session()?;
-        let mutter = Proxy::new(
-            &bus,
-            "org.gnome.Mutter.IdleMonitor",
-            "/org/gnome/Mutter/IdleMonitor/Core",
-            "org.gnome.Mutter.IdleMonitor",
-        )?;
-        let mutter = Self::Mutter(mutter);
-        if mutter.read().is_some() {
-            return Ok(mutter);
+    fn find_desktop() -> Option<(Self, Duration)> {
+        let bus = ConnectionBuilder::session()
+            .ok()?
+            .method_timeout(DBUS_METHOD_TIMEOUT)
+            .build()
+            .ok()?;
+        let mutter = Idle::Mutter(
+            Proxy::new(
+                &bus,
+                "org.gnome.Mutter.IdleMonitor",
+                "/org/gnome/Mutter/IdleMonitor/Core",
+                "org.gnome.Mutter.IdleMonitor",
+            )
+            .ok()?,
+        );
+        if let Some(reading) = mutter.read() {
+            return Some((mutter, reading));
         }
-        let saver = Proxy::new(
-            &bus,
-            "org.freedesktop.ScreenSaver",
-            "/org/freedesktop/ScreenSaver",
-            "org.freedesktop.ScreenSaver",
-        )?;
-        let saver = Self::ScreenSaver(saver);
-        if saver.read().is_some() {
-            return Ok(saver);
-        }
-        let logind = Self::Logind(session(&Connection::system()?)?);
-        if logind.read().is_some() {
-            return Ok(logind);
-        }
-        Err(zbus::Error::Failure("no idle time source".to_owned()))
+        let saver = Idle::ScreenSaver(
+            Proxy::new(
+                &bus,
+                "org.freedesktop.ScreenSaver",
+                "/org/freedesktop/ScreenSaver",
+                "org.freedesktop.ScreenSaver",
+            )
+            .ok()?,
+        );
+        let reading = saver.read()?;
+        Some((saver, reading))
+    }
+
+    fn find_logind() -> Option<(Self, Duration)> {
+        let bus = ConnectionBuilder::system()
+            .ok()?
+            .method_timeout(DBUS_METHOD_TIMEOUT)
+            .build()
+            .ok()?;
+        let owner = logind_owner(&bus).ok()?;
+        let path = session_path(&bus, &owner).ok()?;
+        // A cached hint can survive a service failure and make a dead reader look usable.
+        let proxy = ProxyBuilder::<Proxy>::new(&bus)
+            .destination(owner)
+            .ok()?
+            .path(path)
+            .ok()?
+            .interface(SESSION)
+            .ok()?
+            .cache_properties(CacheProperties::No)
+            .build()
+            .ok()?;
+        let reader = Self::Logind(proxy);
+        let reading = reader.read()?;
+        Some((reader, reading))
     }
 
     fn read(&self) -> Option<Duration> {
@@ -190,6 +397,9 @@ impl Idle {
                 .ok()
                 .map(|millis| Duration::from_millis(millis.into())),
             Self::Logind(proxy) => {
+                if logind_owner(proxy.connection()).ok()?.as_str() != proxy.destination().as_str() {
+                    return None;
+                }
                 if !proxy.get_property::<bool>("IdleHint").ok()? {
                     return Some(Duration::ZERO);
                 }
@@ -208,6 +418,159 @@ mod tests {
     use super::*;
 
     use std::cell::RefCell;
+
+    #[test]
+    fn logind_readers_reject_a_proxy_from_a_previous_owner() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Child, Command, Stdio};
+
+        struct IdleFixture;
+
+        #[zbus::interface(name = "org.freedesktop.login1.Session")]
+        impl IdleFixture {
+            #[zbus(property)]
+            fn idle_hint(&self) -> bool {
+                false
+            }
+        }
+
+        struct BusProcess(Child);
+
+        impl Drop for BusProcess {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let mut daemon = BusProcess(
+            Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--print-address=1"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("private D-Bus daemon"),
+        );
+        let mut address = String::new();
+        BufReader::new(daemon.0.stdout.take().expect("address output"))
+            .read_line(&mut address)
+            .expect("private bus address");
+        let address = address.trim();
+        let observer = ConnectionBuilder::address(address)
+            .expect("address")
+            .build()
+            .expect("observer");
+        let idle_path = "/org/freedesktop/login1/session/test";
+        let old = ConnectionBuilder::address(address)
+            .expect("address")
+            .serve_at(idle_path, IdleFixture)
+            .expect("idle properties")
+            .name(LOGIND)
+            .expect("name")
+            .build()
+            .expect("old owner");
+        let proxy = Proxy::new(
+            &observer,
+            logind_owner(&observer).expect("owner"),
+            MANAGER_PATH,
+            MANAGER,
+        )
+        .expect("proxy");
+        let idle_proxy = ProxyBuilder::<Proxy>::new(&observer)
+            .destination(logind_owner(&observer).expect("owner"))
+            .expect("destination")
+            .path(idle_path)
+            .expect("path")
+            .interface(SESSION)
+            .expect("interface")
+            .cache_properties(CacheProperties::No)
+            .build()
+            .expect("proxy to idle properties");
+        let idle = Idle::Logind(idle_proxy.clone());
+        assert_eq!(idle.read(), Some(Duration::ZERO));
+
+        old.release_name(LOGIND).expect("release well-known name");
+        let _new = ConnectionBuilder::address(address)
+            .expect("address")
+            .name(LOGIND)
+            .expect("name")
+            .build()
+            .expect("new owner");
+        assert!(matches!(
+            logind_events(&observer, &proxy, MANAGER, "PrepareForSleep"),
+            Err(zbus::Error::Failure(_))
+        ));
+        assert!(
+            !idle_proxy
+                .get_property::<bool>("IdleHint")
+                .expect("old owner still answers")
+        );
+        assert_eq!(idle.read(), None);
+    }
+
+    #[test]
+    fn idle_status_follows_the_selected_source() {
+        let monitor = LockMonitor::default();
+        assert_eq!(monitor.availability().idle, Availability::Checking);
+        publish(&monitor, 3, "idle", Availability::DesktopDependent);
+        assert_eq!(monitor.availability().idle, Availability::DesktopDependent);
+        publish(&monitor, 3, "idle", Availability::Available);
+        assert_eq!(monitor.availability().idle, Availability::Available);
+        publish(&monitor, 3, "idle", Availability::Unavailable);
+        assert_eq!(monitor.availability().idle, Availability::Unavailable);
+    }
+
+    #[test]
+    fn a_working_screen_lock_source_takes_precedence() {
+        let monitor = LockMonitor::default();
+        publish(&monitor, 1, "screen-lock", Availability::Unavailable);
+        assert_eq!(monitor.availability().screen_lock, Availability::Checking);
+        publish(&monitor, 2, "lock-request", Availability::Available);
+        assert_eq!(monitor.availability().screen_lock, Availability::Available);
+        publish(&monitor, 2, "lock-request", Availability::Unavailable);
+        assert_eq!(
+            monitor.availability().screen_lock,
+            Availability::Unavailable
+        );
+    }
+
+    #[test]
+    fn idle_can_lock_when_a_source_appears_after_startup() {
+        let limit = Duration::from_secs(60);
+        let mut source = None;
+        let readings = [None, Some(((), limit))].into_iter().filter_map(|desktop| {
+            poll_idle(&mut source, || desktop, || None, |_| None)
+                .map(|reading| (reading, Some(limit)))
+        });
+        let locks = RefCell::new(Vec::new());
+        idle(readings, &|trigger| locks.borrow_mut().push(trigger));
+        assert_eq!(*locks.borrow(), [Trigger::Idle]);
+    }
+
+    #[test]
+    fn idle_recovers_after_the_desktop_stops_answering() {
+        let mut source = None;
+        let fallback = Duration::from_secs(3);
+        let desktop = Duration::from_secs(17);
+        assert_eq!(
+            poll_idle(&mut source, || None, || Some((0, fallback)), |_| None),
+            Some(fallback)
+        );
+        assert_eq!(
+            poll_idle(
+                &mut source,
+                || Some((1, desktop)),
+                || None,
+                |_| Some(fallback)
+            ),
+            Some(desktop)
+        );
+        assert_eq!(poll_idle(&mut source, || None, || None, |_| None), None);
+        assert!(source.is_none());
+        assert_eq!(
+            poll_idle(&mut source, || Some((2, desktop)), || None, |_| None),
+            Some(desktop)
+        );
+    }
 
     #[test]
     fn sleep_locks_before_releasing_the_inhibitor_and_takes_a_new_one_after_waking() {

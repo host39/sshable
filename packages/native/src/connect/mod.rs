@@ -11,8 +11,11 @@
 
 mod agent;
 mod ask;
+mod attempts;
 mod broker;
 mod helper;
+#[cfg(target_os = "linux")]
+mod owned;
 mod peer;
 mod watch;
 
@@ -21,7 +24,7 @@ pub use crate::connect::helper::helper;
 
 use std::collections::HashMap;
 use std::fmt;
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -35,10 +38,16 @@ use zeroize::Zeroizing;
 
 use crate::connect::agent::{Agent, Signing};
 use crate::connect::ask::{Asks, Device};
+use crate::connect::attempts::{Attempt, Attempts};
 use crate::connect::broker::{Broker, Notes, Session};
 use crate::connect::helper::{BROKER, KNOWN};
+#[cfg(target_os = "linux")]
+use crate::connect::owned::{OwnedMaster, Ownership};
+use crate::connect::peer::Peer;
 use crate::connect::watch::Watch;
-use crate::control::{ControlError, ControlPath, Target, secure};
+use crate::control::{
+    ControlError, ControlPath, Target, local_command, open_control_socket, secure,
+};
 use crate::fido::{FidoError, SecurityKeys};
 use crate::folders;
 use crate::store::{Host, Key, KeyKind, Totp, item_id};
@@ -50,6 +59,7 @@ const SIGN_IN: Duration = Duration::from_secs(45);
 const SIGN_IN_BY_HAND: Duration = Duration::from_secs(110);
 /// How long a master gets to exit after `ssh -O exit` before it is killed.
 const EXIT: Duration = Duration::from_secs(3);
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(100);
 /// How often the watcher looks at the masters, the clock and the network.
 const TICK: Duration = Duration::from_secs(1);
@@ -59,8 +69,6 @@ const PROBE: Duration = Duration::from_secs(10);
 /// Failed reconnects before the row shows Failed and retries slow down to [`SLOW`].
 const FAILED: u32 = 5;
 const SLOW: Duration = Duration::from_secs(300);
-/// The most of a master's error output kept to explain a failure, in bytes.
-const STDERR_LIMIT: usize = 8 * 1024;
 
 /// What one sign-in needs, read from the unlocked store and wiped when dropped.
 pub struct Login {
@@ -102,9 +110,12 @@ struct Shared {
     /// The SSHable binary, run by `ssh` in helper mode.
     helper: PathBuf,
     broker: Broker,
+    #[cfg(target_os = "linux")]
+    ownership: Ownership,
     logins: Box<Logins>,
     security_keys: Arc<SecurityKeys>,
     asks: Arc<Asks>,
+    attempts: Attempts,
     /// Enabled hosts by id. The watcher waits on `signal` with this lock.
     hosts: Mutex<HashMap<String, Entry>>,
     signal: Condvar,
@@ -143,6 +154,8 @@ struct Entry {
     phase: Phase,
     /// Failed sign-ins since the last connection.
     failures: u32,
+    sent_secret_on_failure: bool,
+    check_requested: bool,
     reason: Option<String>,
     /// When the last sign-in succeeded, so a reconnect never offers the same TOTP code twice.
     signed_in: Option<SystemTime>,
@@ -156,11 +169,13 @@ enum Phase {
     Probing,
     /// A worker signs in again.
     Busy,
+    /// A host edit is closing the master for the old target.
+    Retiring,
     /// The next attempt is due at this time.
     Waiting(Instant),
     /// The store is locked; waits for [`Connections::check`].
     Locked,
-    /// The server refused the sign-in; waits for [`Connections::check`].
+    /// The server refused the sign-in; waits for [`Connections::check_host`].
     Stopped,
 }
 
@@ -174,6 +189,8 @@ enum Job {
 
 struct Master {
     child: Child,
+    #[cfg(target_os = "linux")]
+    _owned: OwnedMaster,
     control: ControlPath,
     target: Target,
     path: PathBuf,
@@ -188,14 +205,27 @@ struct Task {
     job: Job,
 }
 
+/// Schedules a replacement after this generation has finished using its socket.
+struct Generation<'a> {
+    shared: &'a Shared,
+    id: &'a str,
+    cancel: &'a Arc<AtomicBool>,
+}
+
+impl Drop for Generation<'_> {
+    fn drop(&mut self) {
+        self.shared.finish_retiring(self.id, self.cancel);
+    }
+}
+
 /// Why a host could not be enabled or tested. The text is for the person; it never holds a
 /// secret.
 #[derive(Debug)]
 pub enum ConnectError {
     /// No host key is pinned, so nothing could be checked.
     NoHostKey,
-    /// The server's host key is not a pinned one. `offered` is its fingerprint when `ssh` printed
-    /// it. SSHable never accepts a new key on its own.
+    /// The server's host key is not pinned. `offered` is the fingerprint of the offered key.
+    /// SSHable never accepts a new key on its own.
     HostKeyChanged {
         offered: Option<String>,
     },
@@ -204,11 +234,14 @@ pub enum ConnectError {
     /// The server asked for a TOTP code a second time.
     WrongCode,
     /// The server refused the credentials.
-    Denied,
+    /// The sign-in ended after askpass had returned a secret.
+    EndedAfterSecret,
     /// The server asked something SSHable does not answer, or a secret the host does not have.
-    Prompt(String),
+    Prompt {
+        sent_secret: bool,
+    },
     /// The host could not be reached; the text is `ssh`'s.
-    Unreachable(String),
+    SignInFailed,
     /// A master that SSHable did not start already answers on the socket.
     AlreadyOpen(PathBuf),
     /// The store is locked, so the secrets cannot be read.
@@ -221,7 +254,7 @@ pub enum ConnectError {
     SecurityKey(FidoError),
     /// The stored key does not open; the store is damaged.
     Key,
-    /// `ssh` stopped for another reason; the text is its last line.
+    /// A local SSH setup error.
     Ssh(String),
     Control(ControlError),
     Io(io::Error),
@@ -319,13 +352,18 @@ impl Connections {
             }
         }
         secure(runtime)?;
+        #[cfg(target_os = "linux")]
+        let ownership = Ownership::open(runtime)?;
         let shared = Arc::new(Shared {
             runtime: runtime.to_owned(),
             helper,
             broker: Broker::start(runtime)?,
+            #[cfg(target_os = "linux")]
+            ownership,
             logins: Box::new(logins),
             security_keys,
             asks: Arc::default(),
+            attempts: Attempts::default(),
             hosts: Mutex::new(HashMap::new()),
             signal: Condvar::new(),
             checked: AtomicBool::new(false),
@@ -347,11 +385,12 @@ impl Connections {
     /// host off. An enabled host stays as it is.
     pub fn enable(&self, id: &str, control: &ControlPath) -> Result<(), ConnectError> {
         let cancel = Arc::new(AtomicBool::new(false));
-        {
+        let _attempt = {
             let mut hosts = self.shared.hosts();
             if hosts.contains_key(id) {
                 return Ok(());
             }
+            let attempt = self.shared.attempts.begin(&cancel)?;
             hosts.insert(
                 id.to_owned(),
                 Entry {
@@ -359,17 +398,23 @@ impl Connections {
                     cancel: Arc::clone(&cancel),
                     phase: Phase::Starting,
                     failures: 0,
+                    sent_secret_on_failure: false,
+                    check_requested: false,
                     reason: None,
                     signed_in: None,
                 },
             );
-        }
+            attempt
+        };
+        let _generation = Generation {
+            shared: &self.shared,
+            id,
+            cancel: &cancel,
+        };
         let result =
             (self.shared.logins)(id).and_then(|login| self.shared.sign_in(login, control, &cancel));
         let mut hosts = self.shared.hosts();
-        let entry = hosts
-            .get_mut(id)
-            .filter(|entry| Arc::ptr_eq(&entry.cancel, &cancel));
+        let entry = hosts.get_mut(id).filter(|entry| entry.active(&cancel));
         match (result, entry) {
             (Ok(master), Some(entry)) => {
                 entry.phase = Phase::Up(master);
@@ -382,13 +427,12 @@ impl Connections {
                 stop(master);
                 Err(ConnectError::Cancelled)
             }
-            (Err(error), entry) => {
-                if entry.is_some() {
-                    hosts.remove(id);
-                }
+            (Err(error), Some(_)) => {
+                hosts.remove(id);
                 tracing::warn!(host_id = %id, reason = error.code(), "native.connection.failed");
                 Err(error)
             }
+            (Err(_), None) => Err(ConnectError::Cancelled),
         }
     }
 
@@ -424,21 +468,116 @@ impl Connections {
         self.shared.asks.cancel();
     }
 
-    /// Checks every connection now and retries every waiting one without delay, as after a wake
-    /// from sleep. Call it after unlocking the store, after editing a host, and for Retry.
+    /// Probes live hosts and wakes pending hosts after unlock. Refused hosts stay stopped.
     pub fn check(&self) {
         self.shared.checked.store(true, Ordering::Release);
         self.shared.signal.notify_all();
     }
 
+    /// Restores paused hosts using the control path currently in Settings.
+    pub fn resume(&self, control: &ControlPath) {
+        for entry in self.shared.hosts().values_mut() {
+            if matches!(entry.phase, Phase::Locked) {
+                entry.control = control.clone();
+            }
+        }
+        self.shared.attempts.resume();
+        self.check();
+    }
+
+    /// Disallow sign-ins and cancel the ones that already started.
+    pub fn pause(&self) {
+        let mut hosts = self.shared.hosts();
+        self.shared.attempts.pause();
+        for entry in hosts.values_mut() {
+            if matches!(entry.phase, Phase::Starting | Phase::Busy) {
+                drop(entry.suspend());
+            }
+        }
+    }
+
+    /// Includes the store's security key request in the cancellation wait.
+    pub(crate) fn track_key_request(
+        &self,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Attempt<'_>, ConnectError> {
+        self.shared.attempts.key_request(cancel)
+    }
+
+    /// Wait for cancelled operations to release their secrets. Hardware or an OS call can
+    /// outlast the sleep inhibitor deadline.
+    pub fn wait_for_sign_ins(&self) {
+        if !self.shared.attempts.wait_for_cancelled(LOCK_WAIT) {
+            tracing::warn!("native.connection.cancel-timeout");
+        }
+    }
+
+    /// An explicit retry or a sign-in edit may rearm only the named host.
+    pub fn check_host(&self, id: &str) {
+        if let Some(entry) = self.shared.hosts().get_mut(id) {
+            entry.check_requested = true;
+        }
+        self.shared.signal.notify_all();
+    }
+
+    /// Closes the previous target and signs in again with the saved details.
+    pub fn replace_host(&self, id: &str) {
+        let (cancel, old) = {
+            let mut hosts = self.shared.hosts();
+            let Some(entry) = hosts.get_mut(id) else {
+                return;
+            };
+            if matches!(entry.phase, Phase::Retiring) {
+                return;
+            }
+            entry.cancel.store(true, Ordering::Release);
+            entry.check_requested = false;
+            entry.signed_in = None;
+            (
+                Arc::clone(&entry.cancel),
+                std::mem::replace(&mut entry.phase, Phase::Retiring),
+            )
+        };
+        match old {
+            Phase::Starting | Phase::Busy | Phase::Probing => {}
+            Phase::Up(master) => {
+                stop(master);
+                self.shared.finish_retiring(id, &cancel);
+            }
+            _ => self.shared.finish_retiring(id, &cancel),
+        }
+    }
+
+    /// Closes this connection on lock, preserving its retry history for the next unlock.
+    pub fn suspend(&self, id: &str) {
+        let master = {
+            let mut hosts = self.shared.hosts();
+            let Some(entry) = hosts.get_mut(id) else {
+                return;
+            };
+            entry.suspend()
+        };
+        if let Some(master) = master {
+            stop(master);
+        }
+    }
+
     /// Test Connection: signs in once with `login` on a socket of its own, then closes it.
     pub fn test(&self, login: Login) -> Result<(), ConnectError> {
+        self.test_from(|| Ok(login))
+    }
+
+    /// Obtains the draft only after sign-in is admitted.
+    pub(crate) fn test_from<E>(&self, login: impl FnOnce() -> Result<Login, E>) -> Result<(), E>
+    where
+        E: From<ConnectError>,
+    {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let _attempt = self.shared.attempts.begin(&cancel)?;
+        let login = login()?;
         let pattern = format!("{}/test-%C", self.shared.runtime.display());
-        let control = ControlPath::new(pattern)?;
-        match self
-            .shared
-            .sign_in(login, &control, &AtomicBool::new(false))
-        {
+        let control = ControlPath::new(pattern).map_err(ConnectError::from)?;
+        match self.shared.sign_in(login, &control, &cancel) {
             Ok(master) => {
                 stop(master);
                 tracing::info!("native.connection.tested");
@@ -446,7 +585,7 @@ impl Connections {
             }
             Err(error) => {
                 tracing::info!(reason = error.code(), "native.connection.test-failed");
-                Err(error)
+                Err(error.into())
             }
         }
     }
@@ -454,6 +593,7 @@ impl Connections {
     /// Closes every master and removes every socket, as quitting does. Reconnects in flight stop.
     pub fn close(&self) {
         self.shared.closed.store(true, Ordering::Release);
+        self.shared.attempts.close();
         self.shared.signal.notify_all();
         let watcher = self
             .watcher
@@ -482,6 +622,8 @@ impl Connections {
         for worker in workers {
             let _ = worker.join();
         }
+        self.wait_for_sign_ins();
+        self.shared.broker.close();
     }
 }
 
@@ -494,6 +636,17 @@ impl Drop for Connections {
 impl Shared {
     fn hosts(&self) -> MutexGuard<'_, HashMap<String, Entry>> {
         self.hosts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn finish_retiring(&self, id: &str, cancel: &Arc<AtomicBool>) {
+        if let Some(entry) = self.hosts().get_mut(id).filter(|entry| {
+            Arc::ptr_eq(&entry.cancel, cancel) && matches!(entry.phase, Phase::Retiring)
+        }) {
+            entry.cancel = Arc::new(AtomicBool::new(false));
+            entry.check_requested = true;
+            entry.phase = Phase::Waiting(Instant::now());
+            self.signal.notify_all();
+        }
     }
 
     fn workers(&self) -> MutexGuard<'_, Vec<JoinHandle<()>>> {
@@ -513,6 +666,12 @@ impl Shared {
             if self.closed.load(Ordering::Acquire) {
                 return;
             }
+            #[cfg(target_os = "linux")]
+            {
+                drop(hosts);
+                self.ownership.reap_pending();
+                hosts = self.hosts();
+            }
             let checked = self.checked.swap(false, Ordering::AcqRel);
             let moved = watch.moved();
             let now = Instant::now();
@@ -522,19 +681,22 @@ impl Shared {
                     Phase::Up(master) => !running(&mut master.child),
                     _ => false,
                 };
+                let requested = entry.check_requested;
                 let probe = match &entry.phase {
                     Phase::Up(_) if exited => {
                         tracing::warn!(host_id = %id, "native.connection.dropped");
                         false
                     }
                     Phase::Up(_) if moved || checked => true,
-                    Phase::Waiting(due) if *due <= now || moved || checked => false,
-                    Phase::Locked if moved || checked => false,
-                    Phase::Stopped if checked => false,
+                    Phase::Waiting(due) if *due <= now || moved || checked || requested => false,
+                    Phase::Locked if moved || checked || requested => false,
+                    Phase::Stopped if requested => false,
                     _ => continue,
                 };
-                if checked {
+                if requested {
+                    entry.check_requested = false;
                     entry.failures = 0;
+                    entry.sent_secret_on_failure = false;
                 }
                 let next = if probe { Phase::Probing } else { Phase::Busy };
                 let job = match std::mem::replace(&mut entry.phase, next) {
@@ -580,14 +742,16 @@ impl Shared {
             signed_in,
             job,
         } = task;
+        let _generation = Generation {
+            shared: self,
+            id: &id,
+            cancel: &cancel,
+        };
         let dead = match job {
             Job::Probe(master) => {
                 if answers(&master, &cancel) {
                     let mut hosts = self.hosts();
-                    match hosts
-                        .get_mut(&id)
-                        .filter(|entry| Arc::ptr_eq(&entry.cancel, &cancel))
-                    {
+                    match hosts.get_mut(&id).filter(|entry| entry.active(&cancel)) {
                         Some(entry) => entry.phase = Phase::Up(master),
                         None => {
                             drop(hosts);
@@ -600,7 +764,7 @@ impl Shared {
                 if let Some(entry) = self
                     .hosts()
                     .get_mut(&id)
-                    .filter(|entry| Arc::ptr_eq(&entry.cancel, &cancel))
+                    .filter(|entry| entry.active(&cancel))
                 {
                     entry.phase = Phase::Busy;
                 }
@@ -615,14 +779,14 @@ impl Shared {
         if cancel.load(Ordering::Acquire) {
             return;
         }
-        let result = self
-            .login(&id, signed_in, &cancel)
-            .and_then(|login| self.sign_in(login, &control, &cancel));
+        let mut attempt = None;
+        let result = self.attempts.begin(&cancel).and_then(|active| {
+            attempt = Some(active);
+            self.login(&id, signed_in, &cancel)
+                .and_then(|login| self.sign_in(login, &control, &cancel))
+        });
         let mut hosts = self.hosts();
-        let Some(entry) = hosts
-            .get_mut(&id)
-            .filter(|entry| Arc::ptr_eq(&entry.cancel, &cancel))
-        else {
+        let Some(entry) = hosts.get_mut(&id).filter(|entry| entry.active(&cancel)) else {
             drop(hosts);
             if let Ok(master) = result {
                 stop(master);
@@ -633,6 +797,7 @@ impl Shared {
             Ok(master) => {
                 entry.phase = Phase::Up(master);
                 entry.failures = 0;
+                entry.sent_secret_on_failure = false;
                 entry.reason = None;
                 entry.signed_in = Some(SystemTime::now());
                 tracing::info!(host_id = %id, "native.connection.reconnected");
@@ -644,19 +809,7 @@ impl Shared {
                     failures = entry.failures + 1,
                     "native.connection.reconnect-failed"
                 );
-                entry.phase = match &error {
-                    ConnectError::Locked => Phase::Locked,
-                    ConnectError::Cancelled => return,
-                    error if error.retry() => {
-                        entry.failures += 1;
-                        Phase::Waiting(Instant::now() + delay(entry.failures))
-                    }
-                    _ => {
-                        entry.failures += 1;
-                        Phase::Stopped
-                    }
-                };
-                entry.reason = Some(error.to_string());
+                entry.record_failure(&error);
             }
         }
     }
@@ -690,8 +843,11 @@ impl Shared {
         &self,
         login: Login,
         control: &ControlPath,
-        cancel: &AtomicBool,
+        cancel: &Arc<AtomicBool>,
     ) -> Result<Master, ConnectError> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(ConnectError::Cancelled);
+        }
         if login.host_keys.is_empty() {
             return Err(ConnectError::NoHostKey);
         }
@@ -704,7 +860,7 @@ impl Shared {
             host_keys,
         } = login;
         let path = control.prepare(&target)?;
-        if control.alive(&target) {
+        if path.exists() {
             return Err(ConnectError::AlreadyOpen(path));
         }
         let owner = Arc::new(AtomicU32::new(0));
@@ -739,7 +895,10 @@ impl Shared {
             "ControlPersist=no".to_owned(),
             "UserKnownHostsFile=/dev/null".to_owned(),
             "GlobalKnownHostsFile=/dev/null".to_owned(),
-            format!("KnownHostsCommand={} {KNOWN}", escape(&self.helper)),
+            format!(
+                "KnownHostsCommand={} {KNOWN} %I %t %K",
+                escape(&self.helper)
+            ),
             "StrictHostKeyChecking=yes".to_owned(),
             "UpdateHostKeys=no".to_owned(),
             "CheckHostIP=no".to_owned(),
@@ -775,20 +934,30 @@ impl Shared {
             .env("SSH_ASKPASS_REQUIRE", "force")
             .env(BROKER, self.broker.path())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             // Away from the terminal SSHable may run in, so a Ctrl-C there is SSHable's alone.
             .process_group(0);
         let session = Session {
+            cancel: Arc::clone(cancel),
             password,
             totp,
             pin,
             host_keys,
             notes: Notes::default(),
         };
+        if cancel.load(Ordering::Acquire) {
+            return Err(ConnectError::Cancelled);
+        }
+        #[cfg(target_os = "linux")]
+        let mut owned = self.ownership.prepare(&path, &mut command)?;
         let mut child = self.broker.spawn(&mut command, session)?;
         let pid = child.id();
+        // The agent must recognize the child before the journal write can wait on disk.
         owner.store(pid, std::sync::atomic::Ordering::Release);
-        let stderr = drain(&mut child);
+        #[cfg(target_os = "linux")]
+        if let Err(error) = owned.process_started(pid) {
+            tracing::warn!(kind = ?error.kind(), "native.connection.journal-update-failed");
+        }
         let limit = if turn.is_some() {
             SIGN_IN_BY_HAND
         } else {
@@ -804,6 +973,8 @@ impl Shared {
         if outcome == Outcome::Up {
             return Ok(Master {
                 child,
+                #[cfg(target_os = "linux")]
+                _owned: owned,
                 control: control.clone(),
                 target,
                 path,
@@ -813,7 +984,6 @@ impl Shared {
             let _ = child.kill();
         }
         let _ = child.wait();
-        let output = stderr.join().unwrap_or_default();
         if let Err(error) = control.clear(&target, &path) {
             tracing::warn!(reason = error.code(), "native.control.clear-failed");
         }
@@ -827,15 +997,76 @@ impl Shared {
                 error
             }));
         }
-        Err(match outcome {
+        let error = match outcome {
             Outcome::Timeout => ConnectError::Timeout,
             Outcome::Cancelled => ConnectError::Cancelled,
-            _ => failure(&notes, &output),
-        })
+            _ => failure(&notes),
+        };
+        if notes.sent_secret()
+            && (error.retry() || matches!(error, ConnectError::HostKeyChanged { .. }))
+        {
+            Err(ConnectError::EndedAfterSecret)
+        } else {
+            Err(error)
+        }
     }
 }
 
 impl Entry {
+    fn active(&self, cancel: &Arc<AtomicBool>) -> bool {
+        Arc::ptr_eq(&self.cancel, cancel) && !matches!(self.phase, Phase::Retiring)
+    }
+
+    fn suspend(&mut self) -> Option<Master> {
+        self.check_requested = false;
+        if matches!(self.phase, Phase::Stopped | Phase::Retiring) {
+            return None;
+        }
+        self.cancel.store(true, Ordering::Release);
+        self.cancel = Arc::new(AtomicBool::new(false));
+        let phase = if matches!(self.phase, Phase::Starting | Phase::Busy) {
+            if self.sent_secret_on_failure {
+                self.reason = Some(ConnectError::EndedAfterSecret.to_string());
+                Phase::Stopped
+            } else {
+                // An interrupted sign-in might already have sent its secret.
+                self.sent_secret_on_failure = true;
+                Phase::Locked
+            }
+        } else {
+            Phase::Locked
+        };
+        match std::mem::replace(&mut self.phase, phase) {
+            Phase::Up(master) => Some(master),
+            _ => None,
+        }
+    }
+
+    fn record_failure(&mut self, error: &ConnectError) {
+        match error {
+            ConnectError::Locked => self.phase = Phase::Locked,
+            ConnectError::Cancelled => return,
+            _ => {
+                self.failures += 1;
+                let used_last_attempt = self.sent_secret_on_failure;
+                if matches!(error, ConnectError::EndedAfterSecret) {
+                    self.sent_secret_on_failure = true;
+                }
+                if used_last_attempt && error.retry() {
+                    self.phase = Phase::Stopped;
+                    self.reason = Some(ConnectError::EndedAfterSecret.to_string());
+                    return;
+                }
+                self.phase = if error.retry() {
+                    Phase::Waiting(Instant::now() + delay(self.failures))
+                } else {
+                    Phase::Stopped
+                };
+            }
+        }
+        self.reason = Some(error.to_string());
+    }
+
     fn state(&self) -> State {
         let failed = self.failures >= FAILED;
         match &self.phase {
@@ -850,7 +1081,7 @@ impl Entry {
                 reason: self.reason.clone().unwrap_or_default(),
                 retrying: true,
             },
-            Phase::Busy | Phase::Waiting(_) => State::Reconnecting {
+            Phase::Busy | Phase::Retiring | Phase::Waiting(_) => State::Reconnecting {
                 reason: self.reason.clone(),
             },
         }
@@ -865,9 +1096,9 @@ impl ConnectError {
             Self::HostKeyChanged { .. } => "host-key-changed",
             Self::WrongPassword => "wrong-password",
             Self::WrongCode => "wrong-code",
-            Self::Denied => "denied",
-            Self::Prompt(_) => "prompt",
-            Self::Unreachable(_) => "unreachable",
+            Self::EndedAfterSecret => "ended-after-secret",
+            Self::Prompt { .. } => "prompt",
+            Self::SignInFailed => "sign-in-failed",
             Self::AlreadyOpen(_) => "already-open",
             Self::Locked => "locked",
             Self::Cancelled => "cancelled",
@@ -886,7 +1117,8 @@ impl ConnectError {
     fn retry(&self) -> bool {
         matches!(
             self,
-            Self::Unreachable(_)
+            Self::SignInFailed
+                | Self::EndedAfterSecret
                 | Self::Timeout
                 | Self::AlreadyOpen(_)
                 | Self::Ssh(_)
@@ -915,14 +1147,17 @@ impl fmt::Display for ConnectError {
             Self::WrongCode => formatter.write_str(
                 "The server did not accept the TOTP code. Check the secret and this computer's clock.",
             ),
-            Self::Denied => formatter.write_str(
-                "The server refused the sign-in. Check the user, password, TOTP secret and key.",
+            Self::EndedAfterSecret => formatter.write_str(
+                "The connection ended after SSHable supplied a sign-in secret.",
             ),
-            Self::Prompt(prompt) => write!(
-                formatter,
-                "The server asked \"{prompt}\", which SSHable cannot answer for this host."
+            Self::Prompt { sent_secret } => formatter.write_str(if *sent_secret {
+                "SSHable supplied a sign-in secret and declined a further prompt."
+            } else {
+                "SSHable declined a prompt before supplying any sign-in secret."
+            }),
+            Self::SignInFailed => formatter.write_str(
+                "SSH stopped before SSHable supplied a sign-in secret.",
             ),
-            Self::Unreachable(detail) => write!(formatter, "The host cannot be reached: {detail}"),
             Self::AlreadyOpen(path) => write!(
                 formatter,
                 "Another connection already uses {}. Close it first.",
@@ -984,7 +1219,7 @@ fn wait(
             return Outcome::Exited;
         }
         // The master listens only after it signed in.
-        if path.exists() && control.alive(target) {
+        if owns_control_socket(path, child.id()) && control.alive(target) {
             return Outcome::Up;
         }
         if stop() {
@@ -1000,29 +1235,40 @@ fn wait(
 /// Whether `master` still reaches its host: `true` runs there through the socket within
 /// [`PROBE`]. Any answer counts, even a refusal to run it; only silence means the link is dead.
 fn answers(master: &Master, cancel: &AtomicBool) -> bool {
-    let mut command = master.control.ssh(
-        &master.target,
-        &["-o", "ControlMaster=no", "-o", "BatchMode=yes", "-T"],
-    );
-    command
-        .arg("true")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
-    let Ok(mut child) = command.spawn() else {
-        return true;
-    };
     let deadline = Instant::now() + PROBE;
-    while running(&mut child) {
-        if Instant::now() > deadline || cancel.load(Ordering::Acquire) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return cancel.load(Ordering::Acquire);
-        }
-        std::thread::sleep(POLL);
+    if !master.owns_socket() {
+        return false;
     }
-    let _ = child.wait();
-    true
+    let mut check = master.control.ssh(&master.target, &["-O", "check"]);
+    if !local_command(&mut check, cancel, deadline).is_some_and(|result| result.success()) {
+        return false;
+    }
+    let mut probe = master.control.ssh(
+        &master.target,
+        &[
+            "-o",
+            "ControlMaster=no",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ProxyCommand=false",
+            "-T",
+        ],
+    );
+    probe.arg("true");
+    local_command(&mut probe, cancel, deadline).is_some() && master.owns_socket()
+}
+
+impl Master {
+    fn owns_socket(&self) -> bool {
+        owns_control_socket(&self.path, self.child.id())
+    }
+}
+
+fn owns_control_socket(path: &Path, pid: u32) -> bool {
+    open_control_socket(path)
+        .and_then(|stream| Peer::of(&stream))
+        .is_ok_and(|peer| peer.mine() && peer.process == pid)
 }
 
 /// How long to wait before reconnect attempt `failures + 1`: 2, 4, 8 and 16 seconds, then
@@ -1035,37 +1281,15 @@ fn delay(failures: u32) -> Duration {
     }
 }
 
-/// Reads the master's error output on a thread, so a full pipe never blocks it. The thread
-/// returns the first [`STDERR_LIMIT`] bytes when the master exits.
-fn drain(child: &mut Child) -> std::thread::JoinHandle<String> {
-    let stderr = child.stderr.take();
-    std::thread::spawn(move || {
-        let mut kept = Vec::new();
-        if let Some(mut stderr) = stderr {
-            let mut buffer = [0u8; 1024];
-            while let Ok(read) = stderr.read(&mut buffer) {
-                if read == 0 {
-                    break;
-                }
-                let room = STDERR_LIMIT.saturating_sub(kept.len());
-                kept.extend_from_slice(&buffer[..read.min(room)]);
-            }
-        }
-        String::from_utf8_lossy(&kept).into_owned()
-    })
-}
-
 /// Asks the master to exit, kills it when it does not, and removes its socket.
 fn stop(mut master: Master) {
-    let _ = master
-        .control
-        .ssh(&master.target, &["-O", "exit"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
     let deadline = Instant::now() + EXIT;
-    while running(&mut master.child) && Instant::now() < deadline {
-        std::thread::sleep(POLL);
+    if master.owns_socket() {
+        let mut exit = master.control.ssh(&master.target, &["-O", "exit"]);
+        let _ = local_command(&mut exit, &AtomicBool::new(false), deadline);
+        while running(&mut master.child) && Instant::now() < deadline {
+            std::thread::sleep(POLL);
+        }
     }
     if running(&mut master.child) {
         let _ = master.child.kill();
@@ -1076,16 +1300,14 @@ fn stop(mut master: Master) {
     }
 }
 
-/// The reason a master exited during sign-in, from what the broker saw and what `ssh` printed.
-fn failure(notes: &Notes, stderr: &str) -> ConnectError {
-    if stderr.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
-        || stderr.contains("Host key verification failed")
+/// Explains a sign-in using broker events. SSH output can contain server-supplied text.
+fn failure(notes: &Notes) -> ConnectError {
+    if !notes.sent_secret()
+        && let Some(fingerprint) = &notes.untrusted_key
     {
-        let offered = stderr
-            .split_whitespace()
-            .find(|word| word.starts_with("SHA256:"))
-            .map(|word| word.trim_end_matches('.').to_owned());
-        return ConnectError::HostKeyChanged { offered };
+        return ConnectError::HostKeyChanged {
+            offered: Some(fingerprint.clone()),
+        };
     }
     if notes.passwords > 1 {
         return ConnectError::WrongPassword;
@@ -1093,33 +1315,15 @@ fn failure(notes: &Notes, stderr: &str) -> ConnectError {
     if notes.codes > 1 {
         return ConnectError::WrongCode;
     }
-    if let Some(prompt) = &notes.refused {
-        return ConnectError::Prompt(prompt.clone());
+    if notes.refused {
+        return ConnectError::Prompt {
+            sent_secret: notes.sent_secret(),
+        };
     }
-    let last = stderr
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("it exited without a message")
-        .to_owned();
-    if stderr.contains("Permission denied") {
-        ConnectError::Denied
-    } else if [
-        "Connection refused",
-        "Could not resolve hostname",
-        "timed out",
-        "No route to host",
-        "Network is unreachable",
-        "Connection closed",
-        "Connection reset",
-    ]
-    .iter()
-    .any(|marker| stderr.contains(marker))
-    {
-        ConnectError::Unreachable(last)
+    if notes.sent_secret() {
+        ConnectError::EndedAfterSecret
     } else {
-        ConnectError::Ssh(last)
+        ConnectError::SignInFailed
     }
 }
 
@@ -1135,39 +1339,39 @@ mod tests {
     use crate::fido::Hid;
 
     #[test]
-    fn explains_failures_in_plain_words() {
+    fn explains_failures_from_local_sign_in_events() {
         let none = Notes::default();
-        let changed = "@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nThe fingerprint for the ED25519 key sent by the remote host is\nSHA256:abc.\nHost key verification failed.\n";
+        assert!(matches!(failure(&none), ConnectError::SignInFailed));
+        let changed = Notes {
+            untrusted_key: Some("SHA256:abc".to_owned()),
+            ..Notes::default()
+        };
         assert!(matches!(
-            failure(&none, changed),
+            failure(&changed),
             ConnectError::HostKeyChanged { offered: Some(ref offered) } if offered == "SHA256:abc"
         ));
         let twice = Notes {
             passwords: 2,
-            refused: Some("Password:".to_owned()),
+            refused: true,
+            ..Notes::default()
+        };
+        assert!(matches!(failure(&twice), ConnectError::WrongPassword));
+        let refusal = Notes {
+            refused: true,
             ..Notes::default()
         };
         assert!(matches!(
-            failure(
-                &twice,
-                "alice@nas: Permission denied (keyboard-interactive)."
-            ),
-            ConnectError::WrongPassword
+            failure(&refusal),
+            ConnectError::Prompt { sent_secret: false }
         ));
-        let odd = Notes {
-            refused: Some("Favourite colour?".to_owned()),
-            ..Notes::default()
+        let after_password = Notes {
+            passwords: 1,
+            ..changed
         };
-        assert!(matches!(failure(&odd, ""), ConnectError::Prompt(_)));
         assert!(matches!(
-            failure(&none, "alice@nas: Permission denied (publickey)."),
-            ConnectError::Denied
+            failure(&after_password),
+            ConnectError::EndedAfterSecret
         ));
-        assert!(matches!(
-            failure(&none, "ssh: connect to host nas port 22: Connection refused\n"),
-            ConnectError::Unreachable(ref line) if line.ends_with("Connection refused")
-        ));
-        assert!(matches!(failure(&none, ""), ConnectError::Ssh(_)));
     }
 
     #[test]
@@ -1178,11 +1382,34 @@ mod tests {
 
     #[test]
     fn retries_only_what_may_pass_later() {
-        assert!(ConnectError::Unreachable("No route to host".to_owned()).retry());
+        assert!(ConnectError::SignInFailed.retry());
         assert!(ConnectError::Timeout.retry());
         assert!(!ConnectError::WrongPassword.retry());
         assert!(!ConnectError::HostKeyChanged { offered: None }.retry());
         assert!(!ConnectError::Locked.retry());
+    }
+
+    #[test]
+    fn caps_failures_after_sending_a_secret() {
+        let mut entry = Entry {
+            control: ControlPath::default(),
+            cancel: Arc::default(),
+            phase: Phase::Busy,
+            failures: 0,
+            sent_secret_on_failure: false,
+            check_requested: false,
+            reason: None,
+            signed_in: None,
+        };
+        entry.record_failure(&ConnectError::EndedAfterSecret);
+        assert!(matches!(entry.phase, Phase::Waiting(_)));
+        entry.record_failure(&ConnectError::Locked);
+        entry.record_failure(&ConnectError::Timeout);
+        assert!(matches!(entry.phase, Phase::Stopped));
+        assert_eq!(
+            entry.reason.as_deref(),
+            Some(ConnectError::EndedAfterSecret.to_string().as_str())
+        );
     }
 
     #[test]

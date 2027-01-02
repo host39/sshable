@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Barrier, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sshable_native::{
@@ -238,12 +238,43 @@ fn assert_no_secret_in_processes(root: &Path) {
     }
 }
 
-/// Only sockets are left in the runtime and socket folders: no key or answer file.
+/// Runtime files consist of sockets and the private master journal.
 fn assert_no_secret_files(root: &Path) {
     for folder in ["run", "sockets"] {
         for entry in fs::read_dir(root.join(folder)).expect("folder") {
-            let kind = entry.expect("entry").file_type().expect("type");
-            assert!(!kind.is_file(), "a file in {folder}");
+            let entry = entry.expect("entry");
+            if entry.file_type().expect("type").is_file() {
+                #[cfg(target_os = "linux")]
+                if folder == "run" {
+                    use std::os::unix::fs::PermissionsExt;
+
+                    let name = entry.file_name();
+                    let bytes = fs::read(entry.path()).expect("journal contents");
+                    assert_eq!(
+                        entry
+                            .metadata()
+                            .expect("journal metadata")
+                            .permissions()
+                            .mode()
+                            & 0o777,
+                        0o600
+                    );
+                    if name == "masters.lock" {
+                        assert!(bytes.is_empty());
+                        continue;
+                    }
+                    assert!(name.to_string_lossy().starts_with("master-"));
+                    let journal: serde_json::Value =
+                        serde_json::from_slice(&bytes).expect("journal JSON");
+                    let object = journal.as_object().expect("journal object");
+                    assert_eq!(object.len(), 2);
+                    let socket = journal["socket"].as_str().expect("socket path");
+                    assert!(Path::new(socket).starts_with(root));
+                    assert!(journal["pid"].as_u64().is_some());
+                    continue;
+                }
+                panic!("unexpected regular file in {folder}");
+            }
         }
     }
 }
@@ -313,10 +344,14 @@ fn test_connection_signs_in_and_leaves_nothing() {
     connections
         .test(Login::new(&host, &[]).expect("login"))
         .expect("signed in");
-    let left: Vec<_> = fs::read_dir(scratch.0.join("run"))
+    let mut left: Vec<_> = fs::read_dir(scratch.0.join("run"))
         .expect("runtime")
         .map(|entry| entry.expect("entry").file_name())
         .collect();
+    left.sort();
+    #[cfg(target_os = "linux")]
+    assert_eq!(left, ["broker.sock", "masters.lock"]);
+    #[cfg(not(target_os = "linux"))]
     assert_eq!(left, ["broker.sock"]);
 }
 
@@ -340,7 +375,10 @@ fn failures_say_why_and_leave_the_host_off() {
     };
     let error = enable(&wrong).expect_err("refused");
     assert!(
-        matches!(error, ConnectError::WrongPassword | ConnectError::Denied),
+        matches!(
+            error,
+            ConnectError::WrongPassword | ConnectError::EndedAfterSecret
+        ),
         "{error:?}"
     );
 
@@ -360,7 +398,7 @@ fn failures_say_why_and_leave_the_host_off() {
         "{error:?}"
     );
 
-    // No TOTP secret stored: the code prompt is refused and named. The macOS sshd has no such user.
+    // No TOTP secret stored: the code prompt is refused. The macOS sshd has no such user.
     #[cfg(target_os = "linux")]
     {
         let missing = Host {
@@ -370,7 +408,7 @@ fn failures_say_why_and_leave_the_host_off() {
         };
         let error = enable(&missing).expect_err("refused");
         assert!(
-            matches!(error, ConnectError::Prompt(ref prompt) if prompt.contains("Verification code")),
+            matches!(error, ConnectError::Prompt { sent_secret: true }),
             "{error:?}"
         );
     }
@@ -390,7 +428,7 @@ fn failures_say_why_and_leave_the_host_off() {
         ..host("sshable-pw")
     };
     let error = enable(&closed).expect_err("refused");
-    assert!(matches!(error, ConnectError::Unreachable(_)), "{error:?}");
+    assert!(matches!(error, ConnectError::SignInFailed), "{error:?}");
     for user in ["sshable-pw", "sshable-totp"] {
         assert!(!socket(&control, user).exists());
     }
@@ -417,6 +455,24 @@ fn token(pin: Option<&str>) -> Key {
 }
 
 /// `ssh` signs through SoftHSM (`PKCS11Provider`) and SSHable answers its PIN prompt.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn a_login_banner_does_not_supply_the_failure_message() {
+    let scratch = Scratch::new("banner");
+    let host = host("sshable-banner");
+    let connections = scratch.connections(&[&host], &[]);
+    let error = connections
+        .enable(&host.id, &scratch.control())
+        .expect_err("host has no saved password");
+    assert!(matches!(error, ConnectError::Prompt { sent_secret: false }));
+    assert!(
+        !error
+            .to_string()
+            .contains("SSHable integration test environment")
+    );
+}
+
 #[test]
 #[ignore = "needs scripts/tests/sshd.sh"]
 fn pkcs11_token_host() {
@@ -432,7 +488,7 @@ fn pkcs11_token_host() {
         .test(Login::new(&host, &[token(None)]).expect("login"))
         .expect_err("no PIN");
     assert!(
-        matches!(error, ConnectError::Prompt(ref prompt) if prompt.starts_with("Enter PIN for")),
+        matches!(error, ConnectError::Prompt { sent_secret: false }),
         "{error:?}"
     );
 }
@@ -473,6 +529,217 @@ fn kill(pid: u32) {
         .status()
         .expect("kill runs");
     assert!(status.success());
+}
+
+/// A separate process owns the connection so the test can simulate a crash before Drop.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "child of closes_a_master_on_restart_after_a_crash"]
+fn orphaned_master_fixture() {
+    let Some(root) = std::env::var_os("SSHABLE_TEST_ORPHAN_ROOT") else {
+        return;
+    };
+    let scratch = Scratch(PathBuf::from(root));
+    let termination = std::env::var_os("SSHABLE_TEST_GRACEFUL")
+        .is_some_and(|value| value == "1")
+        .then(|| sshable_native::termination_signal().expect("termination listener"));
+    let mut host = host("sshable-pw");
+    host.password = Some(PASSWORD.to_owned());
+    let connections = scratch.connections(&[&host], &[]);
+    connections
+        .enable(&host.id, &scratch.control())
+        .expect("signed in");
+    if let Some(termination) = termination {
+        assert!(tauri::async_runtime::block_on(termination));
+        connections.close();
+        std::process::exit(0);
+    }
+    loop {
+        std::thread::park();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn launch_master_fixture(scratch: &Scratch, graceful: bool) -> std::process::Child {
+    Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", "orphaned_master_fixture", "--ignored"])
+        .env("SSHABLE_TEST_ORPHAN_ROOT", &scratch.0)
+        .env("SSHABLE_TEST_GRACEFUL", if graceful { "1" } else { "0" })
+        .spawn()
+        .expect("start fixture")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn closes_a_master_on_restart_after_a_crash() {
+    let scratch = Scratch::new("orphan");
+    let control = scratch.control();
+    let user = "sshable-pw";
+    let mut child = launch_master_fixture(&scratch, false);
+    let started = until(Duration::from_secs(15), || {
+        master(&control, user, ADDRESS).is_some()
+    });
+    let old_pid = master(&control, user, ADDRESS);
+    child.kill().expect("kill fixture");
+    child.wait().expect("reap fixture");
+    assert!(started, "fixture never signed in");
+    assert_eq!(master(&control, user, ADDRESS), old_pid);
+
+    let _restarted = scratch.connections(&[], &[]);
+    assert_eq!(master(&control, user, ADDRESS), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn sigterm_closes_the_live_master_before_exit() {
+    let scratch = Scratch::new("live-sigterm");
+    let control = scratch.control();
+    let user = "sshable-pw";
+    let mut child = launch_master_fixture(&scratch, true);
+    let started = until(Duration::from_secs(15), || {
+        master(&control, user, ADDRESS).is_some()
+    });
+    if !started {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    assert!(started, "fixture never signed in");
+    let master_pid = master(&control, user, ADDRESS).expect("live OpenSSH PID");
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .expect("kill runs")
+            .success()
+    );
+
+    let mut exit = None;
+    let stopped = until(Duration::from_secs(15), || {
+        exit = child.try_wait().expect("fixture status");
+        exit.is_some()
+    });
+    if !stopped {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    assert!(exit.is_some_and(|status| status.success()), "{exit:?}");
+    assert_eq!(master(&control, user, ADDRESS), None);
+    assert!(
+        !Path::new(&format!("/proc/{master_pid}")).exists(),
+        "master is still running"
+    );
+    assert!(!scratch.0.join("run/broker.sock").exists());
+}
+
+#[test]
+fn replacement_waits_until_the_previous_sign_in_exits() {
+    use std::sync::atomic::AtomicUsize;
+
+    let scratch = Scratch::new("retiring");
+    let control = scratch.control();
+    let entered = Arc::new(Barrier::new(2));
+    let finish = Arc::new(Barrier::new(2));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let first = Arc::clone(&entered);
+    let proceed = Arc::clone(&finish);
+    let reading = Arc::clone(&calls);
+    let connections = Connections::new(
+        &scratch.0.join("run"),
+        PathBuf::from(env!("CARGO_BIN_EXE_sshable")),
+        Arc::new(SecurityKeys::new(Box::new(SoftwareKeys::default()))),
+        move |_| {
+            if reading.fetch_add(1, Ordering::AcqRel) == 0 {
+                first.wait();
+                proceed.wait();
+            }
+            Err(ConnectError::NoHostKey)
+        },
+    )
+    .expect("connection engine");
+
+    std::thread::scope(|scope| {
+        let enabling = scope.spawn(|| connections.enable("host", &control));
+        entered.wait();
+        connections.replace_host("host");
+        connections.check();
+        let started_early = until(Duration::from_millis(1300), || {
+            calls.load(Ordering::Acquire) > 1
+        });
+        finish.wait();
+        assert!(
+            !started_early,
+            "replacement started while the old generation still ran"
+        );
+        assert!(matches!(
+            enabling.join().expect("no panic"),
+            Err(ConnectError::Cancelled)
+        ));
+    });
+    assert!(until(Duration::from_secs(3), || calls
+        .load(Ordering::Acquire)
+        == 2));
+}
+
+/// Changing a target ends the old master and signs in with the new user's details.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn replacing_the_target_closes_the_old_socket() {
+    let scratch = Scratch::new("changed-target");
+    let control = scratch.control();
+    let mut initial = host("sshable-pw");
+    initial.password = Some(PASSWORD.to_owned());
+    let settings = Arc::new(Mutex::new(initial));
+    let reading = Arc::clone(&settings);
+    let connections = Connections::new(
+        &scratch.0.join("run"),
+        PathBuf::from(env!("CARGO_BIN_EXE_sshable")),
+        Arc::new(SecurityKeys::new(Box::new(SoftwareKeys::default()))),
+        move |_| Login::new(&reading.lock().expect("login details"), &[]),
+    )
+    .expect("connection engine");
+    connections
+        .enable("sshable-pw", &control)
+        .expect("connected");
+    let prior = socket(&control, "sshable-pw");
+    assert!(prior.exists());
+
+    {
+        let mut changed = settings.lock().expect("login details");
+        changed.user = "sshable-retry".to_owned();
+        changed.address = "127.0.0.3".to_owned();
+    }
+    connections.replace_host("sshable-pw");
+    assert!(until(Duration::from_secs(15), || {
+        master(&control, "sshable-retry", "127.0.0.3").is_some()
+    }));
+    assert!(!prior.exists());
+}
+
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn reconnects_after_the_control_socket_is_removed() {
+    let scratch = Scratch::new("removed-socket");
+    let control = scratch.control();
+    let mut host = host("sshable-pw");
+    host.password = Some(PASSWORD.to_owned());
+    let connections = scratch.connections(&[&host], &[]);
+    connections.enable(&host.id, &control).expect("connected");
+    let before = master(&control, &host.user, ADDRESS).expect("master");
+    let path = socket(&control, &host.user);
+    fs::remove_file(&path).expect("removed socket");
+    connections.check();
+
+    assert!(until(Duration::from_secs(20), || {
+        master(&control, &host.user, ADDRESS).is_some_and(|after| after != before)
+    }));
+    assert!(path.exists());
+    assert_eq!(
+        terminal(&control, &host.user).as_deref(),
+        Some("sshable-pw")
+    );
 }
 
 /// The master is killed (as a crash or the OOM killer would), so its socket is left behind:
@@ -647,6 +914,110 @@ fn waits_for_the_unlock_after_a_drop() {
         terminal(&control, &host.user).as_deref(),
         Some("sshable-pw")
     );
+}
+
+/// An initial attempt cancelled by a lock must leave the host enabled for the next unlock.
+#[test]
+fn suspend_discards_an_error_from_a_cancelled_sign_in() {
+    let scratch = Scratch::new("suspend-error");
+    let control = scratch.control();
+    let sign_in = Arc::new(Barrier::new(2));
+    let finish = Arc::new(Barrier::new(2));
+    let entered = Arc::clone(&sign_in);
+    let proceed = Arc::clone(&finish);
+    let connections = Connections::new(
+        &scratch.0.join("run"),
+        PathBuf::from(env!("CARGO_BIN_EXE_sshable")),
+        Arc::new(SecurityKeys::new(Box::new(SoftwareKeys::default()))),
+        move |_| {
+            entered.wait();
+            proceed.wait();
+            Err(ConnectError::WrongPassword)
+        },
+    )
+    .expect("broker starts");
+    std::thread::scope(|scope| {
+        let enabling = scope.spawn(|| connections.enable("host", &control));
+        sign_in.wait();
+        connections.suspend("host");
+        finish.wait();
+        assert!(matches!(
+            enabling.join().expect("no panic"),
+            Err(ConnectError::Cancelled)
+        ));
+    });
+    assert_eq!(connections.state("host"), Some(State::Locked));
+}
+
+/// A failed automatic sign-in cannot resend a stale secret indefinitely.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn bounds_automatic_retries_after_sending_a_password() {
+    use std::sync::atomic::AtomicUsize;
+
+    let scratch = Scratch::new("retry-budget");
+    let control = scratch.control();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&attempts);
+    let edited = host("sshable-retry");
+    let mut sibling = host("sshable-pw");
+    sibling.password = Some(PASSWORD.to_owned());
+    let connections = Connections::new(
+        &scratch.0.join("run"),
+        PathBuf::from(env!("CARGO_BIN_EXE_sshable")),
+        Arc::new(SecurityKeys::new(Box::new(SoftwareKeys::default()))),
+        move |id| {
+            if id == sibling.id {
+                return Login::new(&sibling, &[]);
+            }
+            let mut host = edited.clone();
+            let password = if count.fetch_add(1, Ordering::AcqRel) == 0 {
+                PASSWORD
+            } else {
+                "an outdated test password"
+            };
+            host.password = Some(password.to_owned());
+            Login::new(&host, &[])
+        },
+    )
+    .expect("broker starts");
+    connections
+        .enable("sshable-retry", &control)
+        .expect("signed in");
+    connections
+        .enable("sshable-pw", &control)
+        .expect("sibling signed in");
+    kill(master(&control, "sshable-retry", ADDRESS).expect("master runs"));
+
+    assert!(
+        until(Duration::from_secs(30), || matches!(
+            connections.state("sshable-retry"),
+            Some(State::Failed {
+                retrying: false,
+                ..
+            })
+        )),
+        "{:?}",
+        connections.state("sshable-retry")
+    );
+    assert!((2..=3).contains(&attempts.load(Ordering::Acquire)));
+
+    let stopped_at = attempts.load(Ordering::Acquire);
+    connections.suspend("sshable-retry");
+    connections.check();
+    connections.check_host("sshable-pw");
+    connections.check();
+    assert!(!until(Duration::from_secs(3), || attempts
+        .load(Ordering::Acquire)
+        > stopped_at));
+    assert!(matches!(
+        connections.state("sshable-retry"),
+        Some(State::Failed {
+            retrying: false,
+            ..
+        })
+    ));
 }
 
 /// A store made on one machine and exported opens on another (its own data, state and runtime
@@ -842,6 +1213,61 @@ fn a_security_key_no_one_touches() {
     assert_eq!(connections.ask(), None);
 }
 
+/// Lock cancels a touch request in both sign-in paths and allows a fresh attempt on unlock.
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn locking_cancels_a_pending_security_key_sign_in_and_test() {
+    let scratch = Scratch::new("sk-lock");
+    let (device, plugged, host, key) = security_key(false);
+    device.attend(false);
+    let connections = scratch.touchable(
+        &[&host],
+        std::slice::from_ref(&key),
+        Arc::default(),
+        plugged,
+    );
+    let control = scratch.control();
+    std::thread::scope(|scope| {
+        let testing = scope.spawn(|| {
+            connections.test(Login::new(&host, std::slice::from_ref(&key)).expect("login"))
+        });
+        asked(&connections, false);
+        connections.pause();
+        connections.wait_for_sign_ins();
+        assert!(testing.join().expect("no panic").is_err());
+        assert_eq!(connections.ask(), None);
+    });
+    assert!(matches!(
+        connections.test(Login::new(&host, std::slice::from_ref(&key)).expect("login")),
+        Err(ConnectError::Locked)
+    ));
+    connections.resume(&control);
+    std::thread::scope(|scope| {
+        let enabling = scope.spawn(|| connections.enable(&host.id, &control));
+        asked(&connections, false);
+        connections.pause();
+        connections.wait_for_sign_ins();
+        assert!(matches!(
+            enabling.join().expect("no panic"),
+            Err(ConnectError::Cancelled)
+        ));
+        assert_eq!(connections.ask(), None);
+    });
+    assert_eq!(connections.state(&host.id), Some(State::Locked));
+
+    device.attend(true);
+    connections.resume(&control);
+    assert!(until(Duration::from_secs(15), || {
+        connections.state(&host.id) == Some(State::Connected)
+    }));
+    connections.pause();
+    connections.wait_for_sign_ins();
+    assert_eq!(
+        terminal(&control, &host.user).as_deref(),
+        Some("sshable-sk")
+    );
+}
+
 /// Writes the fixture `scripts/tests/sshd.sh` installs, when the software key changes.
 #[test]
 fn the_security_key_fixture_is_current() {
@@ -881,6 +1307,70 @@ impl Board for Clip {
     fn clear(&mut self) {
         *self.0.lock().expect("clip") = None;
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs scripts/tests/sshd.sh"]
+fn locking_cancels_a_password_sign_in_while_the_server_waits() {
+    const DELAYED_USER: &str = "sshable-delay";
+    const STORE_PASSWORD: &str = "local fixture store password";
+    let scratch = Scratch::new("delayed-sign-in");
+    let control = scratch.control();
+    let settings = scratch.0.join("settings.json");
+    Settings {
+        control_path: control.clone(),
+        store: Some(scratch.0.join("store.sshable")),
+        ..Settings::default()
+    }
+    .save(&settings)
+    .expect("settings");
+    let app = App::new(
+        Paths {
+            settings,
+            seen: scratch.0.join("seen.json"),
+            runtime: scratch.0.join("run"),
+            helper: PathBuf::from(env!("CARGO_BIN_EXE_sshable")),
+        },
+        Cost::fixed(19 * 1024, 2),
+        Box::new(Clip::default()),
+        Box::new(Hid::default()),
+    )
+    .expect("app");
+    app.create(STORE_PASSWORD).expect("created");
+    let id = app
+        .add_host(HostForm {
+            name: "Delayed fixture".to_owned(),
+            address: ADDRESS.to_owned(),
+            port: PORT,
+            user: DELAYED_USER.to_owned(),
+            password: SecretChange::Set(PASSWORD.to_owned()),
+            totp: SecretChange::Keep,
+            key: None,
+            secrets: Vec::new(),
+            host_keys: host_keys().to_vec(),
+        })
+        .expect("added");
+
+    let marker = "/run/sshable-test-delay.started";
+    let before_marker = fs::read(marker).unwrap_or_default();
+    std::thread::scope(|scope| {
+        let enabling = scope.spawn(|| app.enable(&id));
+        let waiting = until(Duration::from_secs(15), || {
+            fs::read(marker).is_ok_and(|value| !value.is_empty() && value != before_marker)
+        });
+        app.lock();
+        assert!(waiting, "server did not reach the delay");
+        enabling
+            .join()
+            .expect("no panic")
+            .expect("enabled host stays on");
+    });
+    assert_eq!(master(&control, DELAYED_USER, ADDRESS), None);
+    app.unlock(STORE_PASSWORD, false).expect("unlocked");
+    assert!(until(Duration::from_secs(15), || {
+        master(&control, DELAYED_USER, ADDRESS).is_some()
+    }));
 }
 
 /// Quick secrets through the whole app (#26): the picker lists the connected host's secrets, a

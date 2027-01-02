@@ -4,6 +4,8 @@
 mod shortcuts;
 mod tray;
 
+use async_signal::{Signal, Signals};
+use futures_lite::StreamExt;
 use tauri::{Context, Manager, RunEvent, Window, WindowEvent, Wry};
 
 use crate::app::{App, PICKER, dismiss, handler};
@@ -14,7 +16,7 @@ use crate::harden::harden;
 use crate::shell::shortcuts::Action;
 use crate::shell::tray::Tray;
 use crate::store::Cost;
-use crate::triggers::watch_locks;
+use crate::triggers::{LockMonitor, watch_locks};
 use crate::{logging, show};
 
 /// Given to the app when Start at Login launches it: start without showing the window.
@@ -37,8 +39,8 @@ pub fn run(context: Context<Wry>) {
         // over its `pick` or `repeat` command (#26).
         .plugin(tauri_plugin_single_instance::init(
             |app, args, _cwd| match args.get(1).and_then(|argument| Action::parse(argument)) {
-                Some(action) => shortcuts::act(app, action),
-                None => show(app),
+                Some(action) if app.try_state::<App>().is_some() => shortcuts::act(app, action),
+                _ => show(app),
             },
         ))
         // Quick secret shortcuts on X11 and macOS (#26); `shortcuts.rs` registers them.
@@ -52,22 +54,43 @@ pub fn run(context: Context<Wry>) {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(handler())
         .setup(|app| {
-            let paths = App::paths().ok_or("HOME or XDG_RUNTIME_DIR is not set")?;
-            app.manage(App::new(
-                paths,
-                Cost::calibrated(),
-                Box::new(SystemBoard::default()),
-                Box::new(Hid::default()),
-            )?);
+            let state = App::paths()
+                .ok_or_else(|| {
+                    crate::app::Failure::message("HOME or the runtime directory is unavailable.")
+                })
+                .and_then(|paths| {
+                    App::new(
+                        paths,
+                        Cost::calibrated(),
+                        Box::new(SystemBoard::default()),
+                        Box::new(Hid::default()),
+                    )
+                });
+            match state {
+                Ok(state) => {
+                    app.manage(state);
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "native.app.start-failed");
+                    app.manage(crate::app::StartupProblem(error));
+                    show(app.handle());
+                    return Ok(());
+                }
+            }
             app.state::<App>().keys(shortcuts::bind(app.handle()));
             let handle = app.handle().clone();
             let reading = handle.clone();
+            watch_quit(handle.clone())?;
+            let lock_monitor = std::sync::Arc::new(LockMonitor::default());
+            #[cfg(target_os = "linux")]
+            app.manage(std::sync::Arc::clone(&lock_monitor));
             watch_locks(
                 move || reading.state::<App>().idle_lock(),
                 move |trigger| {
                     tracing::info!(trigger = ?trigger, "native.store.lock-triggered");
                     handle.state::<App>().lock();
                 },
+                lock_monitor,
             );
             match tray::start(app.handle()) {
                 Ok(()) => {
@@ -125,6 +148,23 @@ pub fn run(context: Context<Wry>) {
         RunEvent::Reopen { .. } => show(app),
         _ => {}
     });
+}
+
+/// Subscribes synchronously so the app is ready to handle termination before it shows a window.
+pub fn termination_signal() -> std::io::Result<impl Future<Output = bool> + Send> {
+    let mut signals = Signals::new([Signal::Term, Signal::Int, Signal::Hup])?;
+    Ok(async move { matches!(signals.next().await, Some(Ok(_))) })
+}
+
+/// Route termination through the normal Exit event so the connection engine can clean up.
+fn watch_quit(handle: tauri::AppHandle) -> std::io::Result<()> {
+    let termination = termination_signal()?;
+    tauri::async_runtime::spawn(async move {
+        if termination.await {
+            handle.exit(0);
+        }
+    });
+    Ok(())
 }
 
 fn hide(window: &Window) {

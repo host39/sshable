@@ -2,6 +2,7 @@
 //! answers the commands the web app invokes (`commands.rs`) and the tray (`apps/dca`). Views
 //! sent to the web view carry no secret: hosts and keys go out as summaries.
 
+mod authorization;
 mod commands;
 mod views;
 
@@ -23,13 +24,14 @@ use rsauth::vault::prf::{Target, request_options, split};
 use ssh_key::LineEnding;
 use zeroize::Zeroizing;
 
+use crate::app::authorization::{CredentialChange, CredentialGrant};
 use crate::clipboard::{Board, Clipboard};
 use crate::connect::{ConnectError, Connections, Login, State};
 use crate::control::ControlPath;
 use crate::fido::{FidoError, Finder, RP_ID, Resident, SecurityKeys, StoreKey, setup};
 use crate::scan::scan;
 use crate::settings::{Settings, Shortcuts, WhileLocked};
-use crate::store::{Cost, KeyInput, Seen, Store, StoreError};
+use crate::store::{Cost, HostEdit, KeyInput, Seen, Store, StoreError};
 
 /// Sets up the global shortcuts of quick secrets (`apps/dca`): `Err` says why they do not work
 /// or what the person has to do instead, for the settings page.
@@ -50,9 +52,13 @@ pub struct Paths {
 /// The store as the window sees it: none yet, or open (locked or not).
 type Shared = Arc<Mutex<Option<Store>>>;
 
+/// A setup failure the native window can report before application state exists.
+pub(crate) struct StartupProblem(pub Failure);
+
 pub struct App {
     settings_path: PathBuf,
     settings: Mutex<Settings>,
+    settings_problem: Option<String>,
     store: Shared,
     seen: PathBuf,
     cost: Cost,
@@ -70,6 +76,7 @@ pub struct App {
     found: Mutex<Vec<Resident>>,
     /// Set to stop the security key request that runs; each request brings its own.
     request: Mutex<Arc<AtomicBool>>,
+    credential_grant: Mutex<Option<CredentialGrant>>,
     bind: OnceLock<Bind>,
     shortcut_note: Mutex<Option<String>>,
 }
@@ -94,7 +101,7 @@ impl App {
         board: Box<dyn Board>,
         finder: Box<dyn Finder>,
     ) -> Result<Self, Failure> {
-        let settings = Settings::load(&paths.settings)?;
+        let (settings, settings_problem) = Settings::load(&paths.settings)?;
         let store: Shared = Arc::new(Mutex::new(None));
         let reading = Arc::clone(&store);
         let security_keys = Arc::new(SecurityKeys::new(finder));
@@ -107,6 +114,7 @@ impl App {
         let app = Self {
             settings_path: paths.settings,
             settings: Mutex::new(settings),
+            settings_problem,
             store,
             seen: paths.seen,
             cost,
@@ -118,6 +126,7 @@ impl App {
             security_keys,
             found: Mutex::default(),
             request: Mutex::new(Arc::default()),
+            credential_grant: Mutex::default(),
             bind: OnceLock::new(),
             shortcut_note: Mutex::new(None),
         };
@@ -143,13 +152,30 @@ impl App {
         let mut status = {
             let store = self.store();
             let Some(opened) = store.as_ref() else {
-                return Status::missing(path, guard(&self.problem).clone());
+                let previous_copy = path
+                    .as_deref()
+                    .and_then(Store::previous_info)
+                    .map(Into::into);
+                return Status {
+                    settings_problem: self.settings_problem.clone(),
+                    previous_copy,
+                    ..Status::missing(path, guard(&self.problem).clone())
+                };
             };
             let Ok(body) = opened.body() else {
-                return Status::locked(path, opened);
+                let previous_copy = path
+                    .as_deref()
+                    .and_then(Store::previous_info)
+                    .map(Into::into);
+                return Status {
+                    settings_problem: self.settings_problem.clone(),
+                    previous_copy,
+                    ..Status::locked(path, opened)
+                };
             };
             Status {
                 store: StoreState::Unlocked,
+                settings_problem: self.settings_problem.clone(),
                 hosts: body
                     .hosts
                     .iter()
@@ -227,32 +253,35 @@ impl App {
             password,
         )?);
         *guard(&self.problem) = None;
+        self.connections.resume(&self.settings().control_path);
         Ok(())
     }
 
     /// Unlocks the store; the caller then turns the [`App::waiting`] hosts back on. `anyway`
-    /// first forgets the newer copy this machine saw (Open Anyway, ADR-002).
+    /// accepts this copy after successful authentication (Open Anyway, ADR-002).
     pub fn unlock(&self, password: &str, anyway: bool) -> Result<(), Failure> {
         let mut store = self.store();
         let opened = store.as_mut().ok_or(StoreError::Locked)?;
-        if anyway {
-            opened.forget_seen()?;
-        }
-        Ok(opened.unlock(password)?)
+        self.refresh_for_unlock(opened)?;
+        opened.unlock_loaded(password, anyway)?;
+        self.connections.resume(&self.settings().control_path);
+        Ok(())
     }
 
     /// Unlocks with a connected security key (#15), like [`App::unlock`]. Blocks until the person
     /// touched it; the store stays free meanwhile, so the window and the lock triggers go on.
     pub fn unlock_with_key(&self, pin: Option<&str>, anyway: bool) -> Result<(), Failure> {
-        let (_, header, seen) = {
-            let store = self.store();
-            let opened = store.as_ref().ok_or(StoreError::Locked)?;
-            if anyway {
-                opened.forget_seen()?;
-            }
-            opened.vault()?
+        let (_attempt, (_, header, seen), cancel) = {
+            let mut store = self.store();
+            let opened = store.as_mut().ok_or(StoreError::Locked)?;
+            self.refresh_for_unlock(opened)?;
+            let cancel = self.request();
+            (
+                self.connections.track_key_request(&cancel)?,
+                opened.vault_for_unlock(anyway)?,
+                cancel,
+            )
         };
-        let cancel = self.request();
         let mut key = StoreKey::new(&self.security_keys, pin, &cancel);
         let unlocked = native::unlock(&mut key, &mut OsRandom, RP_ID, &header, seen);
         let (keys, _) = unlocked.map_err(|error| failed(key, error.into()))?;
@@ -260,10 +289,12 @@ impl App {
         if cancel.load(Ordering::Acquire) {
             return Err(FidoError::Cancelled.into());
         }
-        Ok(store
+        store
             .as_mut()
             .ok_or(StoreError::Locked)?
-            .unlock_with(keys)?)
+            .unlock_with(keys, anyway)?;
+        self.connections.resume(&self.settings().control_path);
+        Ok(())
     }
 
     /// Lets the one connected security key open the store, as `name`, after checking the password
@@ -275,14 +306,16 @@ impl App {
         password: Option<&str>,
         pin: Option<&str>,
     ) -> Result<(), Failure> {
-        let (keys, (id, header, _), label) = {
+        let (_attempt, keys, (id, header, _), label, cancel) = {
             let store = self.store();
             let opened = store.as_ref().ok_or(StoreError::Locked)?;
             let label = opened.security_key_label(name)?;
             opened.confirm(password)?;
-            (opened.data_key()?, opened.vault()?, label)
+            self.require_store_change(opened, CredentialChange::EnrollKey, false)?;
+            let cancel = self.request();
+            let attempt = self.connections.track_key_request(&cancel)?;
+            (attempt, opened.data_key()?, opened.vault()?, label, cancel)
         };
-        let cancel = self.request();
         let mut key = StoreKey::new(&self.security_keys, pin, &cancel);
         let setup = setup(&id, &header.slots);
         let enrolled = native::enroll(&mut key, &mut OsRandom, &keys, &setup, &label);
@@ -291,9 +324,10 @@ impl App {
         // Another store, or this one rotated meanwhile, has another key, which this slot does not
         // wrap.
         let (now, vault, _) = store.vault()?;
-        if now != id || vault.kid != header.kid {
+        if cancel.load(Ordering::Acquire) || now != id || vault.kid != header.kid {
             return Err(FidoError::Cancelled.into());
         }
+        self.require_store_change(&store, CredentialChange::EnrollKey, true)?;
         Ok(store.add_security_key(slot, name)?)
     }
 
@@ -308,8 +342,15 @@ impl App {
 
     /// Lets the connected security key open the store's new key. Blocks until it was touched.
     pub fn rotate_key(&self, pin: Option<&str>) -> Result<RotationView, Failure> {
-        let left = self.unlocked()?.rotation()?;
-        let cancel = self.request();
+        let (_attempt, left, cancel) = {
+            let store = self.unlocked()?;
+            let cancel = self.request();
+            (
+                self.connections.track_key_request(&cancel)?,
+                store.rotation()?,
+                cancel,
+            )
+        };
         let mut key = StoreKey::new(&self.security_keys, pin, &cancel);
         let touched = Target::slots(RP_ID, &left)
             .and_then(|targets| request_options(&mut OsRandom, RP_ID, &targets))
@@ -368,48 +409,91 @@ impl App {
             .find(|found| FoundKey::from(*found).fingerprint == fingerprint)
             .and_then(|found| found.key.to_openssh(LineEnding::LF).ok())
             .ok_or(StoreError::NotFound)?;
-        self.add_input(&KeyInput::Import {
-            name,
-            private,
-            passphrase: None,
-        })
+        self.add_input(
+            &KeyInput::Import {
+                name,
+                private,
+                passphrase: None,
+            },
+            None,
+        )
     }
 
     /// Wipes the store from memory. Live connections follow `whileLocked` (#14): kept by
     /// default, since the person may be using them, or all closed. Enabled hosts stay enabled
     /// and come back after the unlock.
     pub fn lock(&self) {
-        self.cancel_request();
-        if let Some(opened) = self.store().as_mut() {
-            opened.lock();
-        }
-        guard(&self.found).clear();
-        guard(&self.last).take();
-        self.clipboard.wipe();
-        let settings = self.settings();
-        if settings.while_locked == WhileLocked::CloseAll {
-            for id in &settings.enabled {
-                self.connections.disable(id);
+        {
+            let mut store = self.store();
+            self.cancel_request();
+            guard(&self.credential_grant).take();
+            self.connections.pause();
+            if let Some(opened) = store.as_mut() {
+                opened.lock();
+            }
+            guard(&self.found).clear();
+            guard(&self.last).take();
+            self.clipboard.wipe();
+            let settings = self.settings();
+            if settings.while_locked == WhileLocked::CloseAll {
+                for id in &settings.enabled {
+                    self.connections.suspend(id);
+                }
             }
         }
+        self.connections.wait_for_sign_ins();
     }
 
     /// Opens another store file (#20) and remembers it. Every host of the current store is
     /// turned off first, since the ids belong to that store.
     pub fn open(&self, path: &Path) -> Result<(), Failure> {
-        let opened = Store::open(path, Seen::new(&self.seen), self.cost)?;
+        let mut store = self.store();
+        let reopened = match store.as_mut() {
+            Some(opened) => opened.reopen(path)?,
+            None => false,
+        };
+        let replacement = if reopened {
+            None
+        } else {
+            Some(Store::open(path, Seen::new(&self.seen), self.cost)?)
+        };
         self.cancel_request();
+        guard(&self.credential_grant).take();
         let enabled = std::mem::take(&mut self.settings_mut().enabled);
         for id in &enabled {
             self.connections.disable(id);
         }
         // The old store's lock is released before the new path is saved.
-        *self.store() = Some(opened);
+        if let Some(replacement) = replacement {
+            *store = Some(replacement);
+        }
         self.update(|settings| settings.store = Some(path.to_owned()))?;
         *guard(&self.problem) = None;
         guard(&self.failures).clear();
         guard(&self.last).take();
         guard(&self.found).clear();
+        Ok(())
+    }
+
+    /// Selects the previous copy without replacing the damaged file until it is unlocked.
+    pub fn open_previous_store(&self) -> Result<(), Failure> {
+        let path = self.store_path()?;
+        let mut store = self.store();
+        if let Some(opened) = store.as_mut() {
+            let preview = opened.prepare_previous()?;
+            self.clear_enabled_hosts(true)?;
+            opened.select_previous(preview);
+        } else {
+            let preview = Store::open_previous(&path, Seen::new(&self.seen), self.cost)?;
+            self.clear_enabled_hosts(true)?;
+            *store = Some(preview);
+        }
+        self.cancel_request();
+        guard(&self.credential_grant).take();
+        self.connections.pause();
+        *guard(&self.problem) = None;
+        guard(&self.failures).clear();
+        guard(&self.last).take();
         Ok(())
     }
 
@@ -436,13 +520,17 @@ impl App {
 
     /// Gives a store without a password one again.
     pub fn set_password(&self, new: &str) -> Result<(), Failure> {
-        Ok(self.unlocked()?.set_password(new)?)
+        let mut store = self.unlocked()?;
+        self.require_store_change(&store, CredentialChange::AddPassword, true)?;
+        Ok(store.set_password(new)?)
     }
 
     /// Makes a recovery key and returns it, the one time it is shown. Checks the password of a
     /// store that has one.
     pub fn new_recovery_key(&self, password: Option<&str>) -> Result<Zeroizing<String>, Failure> {
-        Ok(self.unlocked()?.new_recovery_key(password)?)
+        let mut store = self.unlocked()?;
+        self.require_store_change(&store, CredentialChange::MakeRecoveryKey, true)?;
+        Ok(store.new_recovery_key(password)?)
     }
 
     pub fn remove_recovery_key(&self) -> Result<(), Failure> {
@@ -453,10 +541,10 @@ impl App {
     pub fn recover(&self, key: &str, new: &str, anyway: bool) -> Result<(), Failure> {
         let mut store = self.store();
         let opened = store.as_mut().ok_or(StoreError::Locked)?;
-        if anyway {
-            opened.forget_seen()?;
-        }
-        Ok(opened.recover(key, new)?)
+        self.refresh_for_unlock(opened)?;
+        opened.recover_loaded(key, new, anyway)?;
+        self.connections.resume(&self.settings().control_path);
+        Ok(())
     }
 
     pub fn add_host(&self, form: HostForm) -> Result<String, Failure> {
@@ -464,12 +552,25 @@ impl App {
         Ok(self.unlocked()?.add_host(&input)?)
     }
 
-    /// Saves the edit, then checks the connections, so an enabled host signs in again with the
-    /// new secrets when it needs to.
+    /// Saves the edit and re-arms this host when its sign-in details change.
     pub fn edit_host(&self, id: &str, form: HostForm) -> Result<(), Failure> {
+        self.edit_host_with_password(id, form, None)
+    }
+
+    pub(crate) fn edit_host_with_password(
+        &self,
+        id: &str,
+        form: HostForm,
+        store_password: Option<&str>,
+    ) -> Result<(), Failure> {
         let input = form.input();
-        self.unlocked()?.edit_host(id, &input)?;
-        self.connections.check();
+        let mut store = self.unlocked()?;
+        let edit = store.edit_host_with_password(id, &input, store_password)?;
+        match edit {
+            HostEdit::Reconnect => self.connections.replace_host(id),
+            HostEdit::Retry => self.connections.check_host(id),
+            HostEdit::Unchanged => {}
+        }
         Ok(())
     }
 
@@ -506,21 +607,28 @@ impl App {
         Ok(())
     }
 
-    /// Retry: checks every connection and retries the waiting ones now (#18).
-    pub fn retry(&self) {
-        self.connections.check();
+    /// Retry only the connection selected in the host list.
+    pub fn retry(&self, id: &str) {
+        self.connections.check_host(id);
     }
 
     /// Test Connection: signs in once with the form as it is, saved or not, then closes.
     pub fn test(&self, id: Option<&str>, form: HostForm) -> Result<(), Failure> {
-        let input = form.input();
-        let login = {
-            let store = self.store();
-            let body = store.as_ref().ok_or(StoreError::Locked)?.body()?;
-            let host = body.draft(id, &input)?;
-            Login::new(&host, &body.keys)?
-        };
-        Ok(self.connections.test(login)?)
+        self.test_with_password(id, form, None)
+    }
+
+    pub(crate) fn test_with_password(
+        &self,
+        id: Option<&str>,
+        form: HostForm,
+        store_password: Option<&str>,
+    ) -> Result<(), Failure> {
+        self.connections.test_from(|| {
+            let input = form.input();
+            let store = self.unlocked()?;
+            let host = store.draft_host(id, &input, store_password)?;
+            Ok(Login::new(&host, &store.body()?.keys)?)
+        })
     }
 
     /// The host keys the server offers, for the form to accept.
@@ -532,12 +640,20 @@ impl App {
     }
 
     /// Adds a key and returns it, so a generated key's public key can be copied at once.
-    pub fn add_key(&self, form: KeyForm) -> Result<KeyView, Failure> {
-        self.add_input(&form.input())
+    pub fn add_key(&self, form: KeyForm, store_password: Option<&str>) -> Result<KeyView, Failure> {
+        self.add_input(&form.input(), store_password)
     }
 
-    fn add_input(&self, input: &KeyInput) -> Result<KeyView, Failure> {
+    fn add_input(
+        &self,
+        input: &KeyInput,
+        store_password: Option<&str>,
+    ) -> Result<KeyView, Failure> {
         let mut store = self.unlocked()?;
+        if matches!(input, KeyInput::Pkcs11 { .. }) {
+            store.confirm(store_password)?;
+            self.require_store_change(&store, CredentialChange::RegisterProvider, true)?;
+        }
         let id = store.add_key(input)?;
         let key = store
             .keys()?
@@ -562,11 +678,14 @@ impl App {
             std::fs::read_to_string(path)
                 .map_err(|_| Failure::message("That file is not an OpenSSH private key."))?,
         );
-        self.add_input(&KeyInput::Import {
-            name,
-            private,
-            passphrase,
-        })
+        self.add_input(
+            &KeyInput::Import {
+                name,
+                private,
+                passphrase,
+            },
+            None,
+        )
     }
 
     pub fn remove_key(&self, id: &str) -> Result<(), Failure> {
@@ -666,19 +785,16 @@ impl App {
         if self.connections.state(host) != Some(State::Connected) {
             return Err(Failure::message("That host is not connected."));
         }
-        let value = {
-            let store = self.store();
-            let body = store.as_ref().ok_or(StoreError::Locked)?.body()?;
-            let stored = body
-                .host(host)?
-                .secrets
-                .iter()
-                .find(|stored| stored.id == secret)
-                .ok_or(StoreError::NotFound)?;
-            Zeroizing::new(stored.value.clone())
-        };
+        let store = self.store();
+        let body = store.as_ref().ok_or(StoreError::Locked)?.body()?;
+        let stored = body
+            .host(host)?
+            .secrets
+            .iter()
+            .find(|stored| stored.id == secret)
+            .ok_or(StoreError::NotFound)?;
         self.clipboard
-            .copy(&value, self.settings().clipboard())
+            .copy(&stored.value, self.settings().clipboard())
             .map_err(|error| {
                 Failure::message(format!("The clipboard could not be used: {error}"))
             })?;
@@ -717,9 +833,8 @@ impl App {
     }
 
     /// The enabled hosts that are not running, to turn back on after an unlock with
-    /// [`App::reconnect`] (each may take a while), after checking the running ones.
+    /// [`App::reconnect`] (each may take a while).
     pub fn waiting(&self) -> Vec<String> {
-        self.connections.check();
         self.settings()
             .enabled
             .into_iter()
@@ -747,6 +862,32 @@ impl App {
                 Err(Failure::message(message))
             }
         }
+    }
+
+    fn refresh_for_unlock(&self, opened: &mut Store) -> Result<(), Failure> {
+        if opened.refresh_for_unlock()? {
+            self.cancel_request();
+            self.clear_enabled_hosts(false)?;
+        }
+        Ok(())
+    }
+
+    fn clear_enabled_hosts(&self, require_save: bool) -> Result<(), Failure> {
+        let mut settings = self.settings_mut();
+        if settings.enabled.is_empty() {
+            return Ok(());
+        }
+        let mut updated = settings.clone();
+        let enabled = std::mem::take(&mut updated.enabled);
+        let saved = updated.save(&self.settings_path);
+        if saved.is_ok() || !require_save {
+            *settings = updated;
+            drop(settings);
+            for id in enabled {
+                self.connections.disable(&id);
+            }
+        }
+        Ok(saved?)
     }
 
     fn store(&self) -> MutexGuard<'_, Option<Store>> {

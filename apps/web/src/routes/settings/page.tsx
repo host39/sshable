@@ -1,7 +1,16 @@
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { api, failureText, type SettingsView, type WhileLocked } from "@web/api";
+import {
+  api,
+  failureText,
+  type SettingsView,
+  type Status,
+  type TriggerAvailability,
+  type WhileLocked,
+  wantsPin,
+} from "@web/api";
 import Button from "@web/components/Button/Button";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { CredentialConfirmation } from "@web/components/Store/CredentialConfirmation";
 import { KeyRequest } from "@web/components/Store/KeyRequest";
 import { RecoveryKey } from "@web/components/Store/RecoveryKey";
 import { RotateKey } from "@web/components/Store/RotateKey";
@@ -39,7 +48,9 @@ const SettingsPage: FC = () => {
           Done
         </Link>
       </header>
-      {form && <Preferences initial={form} onSaved={setForm} />}
+      {form && (
+        <Preferences initial={form} onSaved={setForm} triggers={status?.lockTriggers ?? null} />
+      )}
       <StartAtLogin enabled={login} onChange={setLogin} />
       <Link
         to={path.keys}
@@ -70,10 +81,21 @@ const Panel: FC<{ title: string; children: ReactNode }> = ({ title, children }) 
   </div>
 );
 
-type PreferencesProps = { initial: SettingsView; onSaved: (view: SettingsView) => void };
+type PreferencesProps = {
+  initial: SettingsView;
+  onSaved: (view: SettingsView) => void;
+  triggers: Status["lockTriggers"];
+};
+
+const triggerLabels: Record<TriggerAvailability, string> = {
+  checking: "Checking…",
+  unavailable: "Unavailable",
+  desktopDependent: "Depends on your desktop",
+  available: "Available",
+};
 
 /** Connections and quick secrets: two panels, each Save sends both. */
-const Preferences: FC<PreferencesProps> = ({ initial, onSaved }) => {
+const Preferences: FC<PreferencesProps> = ({ initial, onSaved, triggers }) => {
   const [controlPath, setControlPath] = useState(initial.controlPath);
   const [whileLocked, setWhileLocked] = useState<WhileLocked>(initial.whileLocked);
   const [idle, setIdle] = useState(String(initial.idleLockMinutes));
@@ -142,6 +164,16 @@ const Preferences: FC<PreferencesProps> = ({ initial, onSaved }) => {
             />
             <span className="hint font-normal">0 never locks on idle.</span>
           </label>
+          {triggers && (
+            <dl className="hint grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+              <dt>Sleep</dt>
+              <dd>{triggerLabels[triggers.sleep]}</dd>
+              <dt>Screen lock</dt>
+              <dd>{triggerLabels[triggers.screenLock]}</dd>
+              <dt>Idle</dt>
+              <dd>{triggerLabels[triggers.idle]}</dd>
+            </dl>
+          )}
           <Message note={note("connections")} />
           <Button type="submit" className="self-start">
             Save
@@ -241,6 +273,7 @@ const StartAtLogin: FC<{ enabled: boolean; onChange: (enabled: boolean) => void 
 /** The security keys that open the store (#15). */
 const SecurityKeys: FC = () => {
   const { status, refresh } = useStatus();
+  const [verified, setVerified] = useState(false);
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -251,6 +284,7 @@ const SecurityKeys: FC = () => {
     setNote(null);
     await api.addSecurityKey(name.trim(), status?.password ? password : null, pin);
     setNote({ text: `${name.trim()} now unlocks the store.`, error: false });
+    setVerified(false);
     setName("");
     setPassword("");
     await refresh();
@@ -292,25 +326,36 @@ const SecurityKeys: FC = () => {
           ))}
         </ul>
       )}
-      <KeyRequest
-        request={add}
-        label="Add Security Key"
-        touch="Touch your security key each time it blinks, three times in all."
-      >
-        <label className="field-label">
-          Name
-          <input
-            className="field"
-            value={name}
-            maxLength={64}
-            onChange={(event) => setName(event.target.value)}
-            required
-          />
-        </label>
-        {status?.password && (
-          <PasswordField label="Store Password" value={password} onChange={setPassword} />
-        )}
-      </KeyRequest>
+      {status?.password === false && !verified ? (
+        <CredentialConfirmation change="enrollKey" onConfirmed={() => setVerified(true)} />
+      ) : (
+        <KeyRequest
+          request={add}
+          onFailure={(failure) => {
+            if (status?.password === false && !wantsPin(failure)) {
+              setVerified(false);
+              setNote({ text: failureText(failure), error: true });
+            }
+          }}
+          label="Add Security Key"
+          touch="Touch your security key each time it blinks, three times in all."
+        >
+          {verified && <p className="hint">Connect the security key you want to add.</p>}
+          <label className="field-label">
+            Name
+            <input
+              className="field"
+              value={name}
+              maxLength={64}
+              onChange={(event) => setName(event.target.value)}
+              required
+            />
+          </label>
+          {status?.password && (
+            <PasswordField label="Store Password" value={password} onChange={setPassword} />
+          )}
+        </KeyRequest>
+      )}
       <Message note={note} />
     </Panel>
   );
@@ -319,6 +364,7 @@ const SecurityKeys: FC = () => {
 /** For a store that opens only with security keys. */
 const SetPassword: FC = () => {
   const { refresh } = useStatus();
+  const [verified, setVerified] = useState(false);
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
@@ -336,6 +382,7 @@ const SetPassword: FC = () => {
       await api.setPassword(next);
       await refresh();
     } catch (failure) {
+      setVerified(false);
       setError(failureText(failure));
     } finally {
       setBusy(false);
@@ -343,17 +390,20 @@ const SetPassword: FC = () => {
   };
 
   return (
-    <form onSubmit={set}>
-      <Panel title="Set Password">
-        <p className="hint">This store opens only with its security keys.</p>
+    <Panel title="Set Password">
+      <p className="hint">This store opens only with its security keys.</p>
+      {!verified && (
+        <CredentialConfirmation change="addPassword" onConfirmed={() => setVerified(true)} />
+      )}
+      <form onSubmit={set} className="flex flex-col gap-3">
         <PasswordField label="New Password" value={next} onChange={setNext} fresh />
         <PasswordField label="Confirm New Password" value={confirm} onChange={setConfirm} fresh />
         <Message note={error ? { text: error, error: true } : null} />
-        <Button type="submit" className="self-start" disabled={busy}>
+        <Button type="submit" className="self-start" disabled={busy || !verified}>
           {busy ? "Setting" : "Set Password"}
         </Button>
-      </Panel>
-    </form>
+      </form>
+    </Panel>
   );
 };
 

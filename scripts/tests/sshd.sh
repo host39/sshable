@@ -4,6 +4,7 @@
 # Run as root on a disposable machine or CI runner: it adds users and a PAM service.
 #
 #   sshable-pw    password (keyboard-interactive)
+#   sshable-retry password with one authentication attempt per connection
 #   sshable-totp  password, then a TOTP code (pam_google_authenticator)
 #   sshable-key   the passphrase-protected test key in packages/native/tests/fixtures
 #   sshable-sk    the FIDO2 test keys in packages/native/tests/fixtures, one of them only with its PIN
@@ -27,10 +28,12 @@ totp="GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 fixture="${root}/packages/native/tests/fixtures/ed25519-passphrase"
 token="${root}/packages/native/tests/fixtures/p256-token.pem"
 
-for user in sshable-pw sshable-totp sshable-key sshable-sk sshable-token; do
+for user in sshable-pw sshable-retry sshable-banner sshable-delay sshable-totp sshable-key sshable-sk sshable-token; do
   id "${user}" >/dev/null 2>&1 || useradd --create-home --shell /bin/sh "${user}"
   echo "${user}:${password}" | chpasswd
 done
+
+printf '%s\n' 'SSHable integration test environment.' >/run/sshable-test-banner
 
 home="$(getent passwd sshable-totp | cut -d: -f6)"
 printf '%s\n" WINDOW_SIZE 3\n" TOTP_AUTH\n' "${totp}" >"${home}/.google_authenticator"
@@ -81,8 +84,18 @@ rm -f "${copy}"
 # Before OpenSSH 9.8 sshd names its PAM service after the program, so a link gets a service of its
 # own; newer versions take PAMServiceName (below).
 ln -sf "$(command -v sshd || echo /usr/sbin/sshd)" /usr/local/sbin/sshable-sshd
+# Only the delayed fixture waits after the password module has run.
+rm -f /run/sshable-test-delay.started
+cat >/usr/local/sbin/sshable-test-delay <<'SCRIPT'
+#!/bin/sh
+cat /proc/sys/kernel/random/uuid >/run/sshable-test-delay.started
+sleep 3
+SCRIPT
+chmod 0755 /usr/local/sbin/sshable-test-delay
 cat >/etc/pam.d/sshable-sshd <<'PAM'
 auth required pam_unix.so
+auth [success=1 default=ignore] pam_succeed_if.so quiet user != sshable-delay
+auth required pam_exec.so quiet /usr/local/sbin/sshable-test-delay
 auth required pam_google_authenticator.so nullok
 account include common-account
 session include common-session
@@ -94,6 +107,7 @@ cat >/etc/ssh/sshable-sshd_config <<CONFIG
 ListenAddress 127.0.0.1
 # The reconnect test cuts this address off with a firewall rule, leaving the other tests alone.
 ListenAddress 127.0.0.2
+ListenAddress 127.0.0.3
 Port ${port}
 HostKey ${hostkey}
 PidFile /run/sshable-sshd.pid
@@ -104,6 +118,10 @@ PubkeyAuthentication yes
 AuthenticationMethods keyboard-interactive
 Match User sshable-key,sshable-sk,sshable-token
   AuthenticationMethods publickey
+Match User sshable-retry
+  MaxAuthTries 1
+Match User sshable-banner
+  Banner /run/sshable-test-banner
 CONFIG
 
 # OpenSSH 9.8 and newer refuse an address for a while after failed sign-ins, which the failure

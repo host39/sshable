@@ -1,6 +1,7 @@
 import "@web/assets/styles/main.css";
 import { CreateStore } from "@web/components/Store/CreateStore";
 import { HostAsk } from "@web/components/Store/HostAsk";
+import { PreviousStore } from "@web/components/Store/PreviousStore";
 import { StoreProblem } from "@web/components/Store/StoreProblem";
 import { UnlockStore } from "@web/components/Store/UnlockStore";
 import { DefaultLoading } from "@web/components/Suspense/DefaultLoading";
@@ -22,14 +23,44 @@ export function AppRouter() {
   if (!status) {
     return <DefaultLoading />;
   }
+  if (status.startupProblem) {
+    return (
+      <StoreProblem
+        title="SSHable Could Not Start"
+        problem={`${status.startupProblem} Restart SSHable after fixing the problem.`}
+      />
+    );
+  }
+  const notices = [status.settingsProblem, status.seenWarning, status.recoveredCopyNotice]
+    .filter((notice) => Boolean(notice))
+    .map((notice) => (
+      <p key={notice} role="alert" className="panel text-sm wrap-anywhere">
+        {notice}
+      </p>
+    ));
   if (status.store === "missing") {
-    return <CreateStore problem={status.problem} />;
+    return (
+      <>
+        {notices}
+        {status.previousCopy && <PreviousStore copy={status.previousCopy} />}
+        <CreateStore
+          problem={status.problem}
+          allowCreate={!status.problem && !status.previousCopy}
+        />
+      </>
+    );
   }
   if (status.store === "locked") {
-    return <UnlockStore />;
+    return (
+      <>
+        {notices}
+        <UnlockStore key={status.usingPreviousCopy ? "previous" : "current"} />
+      </>
+    );
   }
   return (
     <div className="flex flex-col gap-3">
+      {notices}
       {status.ask && <HostAsk key={status.ask.name} ask={status.ask} />}
       <Routes>
         <Route path={path.home} element={<HomePage />} />

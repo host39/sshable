@@ -1,14 +1,14 @@
 # Locking
 
-The store locks on its own before the machine sleeps, when the screen locks and after the session has been idle, and while it is unlocked its secrets stay out of swap (#32, [ADR-002](adr/002-encrypted-store.md)). `packages/native/src/triggers/` and `packages/native/src/store/pin.rs` hold the code.
+The store can lock automatically on sleep, screen lock, and inactivity when the desktop provides those signals. While the store is unlocked, SSHable tries to keep secret memory out of swap (#32, [ADR-002](adr/002-encrypted-store.md)). `packages/native/src/triggers/` and `packages/native/src/store/pin.rs` hold the code.
 
 ## Lock Triggers
 
-`watch_locks` watches every source and calls the app's lock function with the trigger. On Linux a source the desktop does not offer is logged once (`native.lock.trigger-unavailable`) and the others keep working.
+`watch_locks` watches every source and calls the app's lock function with the trigger. On Linux, sleep and screen-lock watchers retry if the system bus is missing or a subscription ends. Idle detection keeps looking if no source answers and prefers a desktop source over the logind hint when one becomes available.
 
 | Trigger | Linux |
 | --- | --- |
-| Sleep | logind `PrepareForSleep` on the system bus. SSHable holds a delay inhibitor and releases it only after the store locked, so the lock happens before memory is written to disk for hibernation |
+| Sleep | logind `PrepareForSleep` on the system bus. SSHable holds a delay inhibitor and releases it only after the store locked, so the store lock runs before hibernation where logind grants the delay |
 | Screen lock | The logind session's `LockedHint` turning true (GNOME and KDE set it), and the session's `Lock` signal (`loginctl lock-session`) |
 | Idle | The session's idle time, read every 15 seconds: GNOME's Mutter idle monitor, else `org.freedesktop.ScreenSaver.GetSessionIdleTime` (KDE and others), else the logind session's `IdleHint`. The store locks once when it reaches `idleLockMinutes` and again only after the person came back |
 
@@ -20,7 +20,17 @@ The store locks on its own before the machine sleeps, when the screen locks and 
 
 On Linux the session is the logind session SSHable runs in, or the user's display session when SSHable was started outside one, such as by a user service.
 
-`idleLockMinutes` in `settings.json` sets the idle timeout: 15 by default, 0 never locks on idle. Each trigger calls `Store::lock`; what enabled connections do then follows `whileLocked` (#14). The app (#19) passes `App::lock` in and reads the idle timeout at each poll, so a change in Settings applies at once. Locking also cancels a [security key](security-keys.md) that still waits for a touch.
+`idleLockMinutes` in `settings.json` sets the idle timeout: 15 by default, 0 never locks on idle. Each trigger calls `Store::lock`; what enabled connections do then follows `whileLocked` (#14). The app (#19) passes `App::lock` in and reads the idle timeout at each poll, so a change in Settings applies at once. Locking cancels sign-ins, including Test Connection and [security key](security-keys.md) prompts, and clears quick secrets from the clipboard. SSHable waits up to two seconds for cancelled sign-ins and store security key requests to finish. A blocked OS or hardware operation can take longer, in which case SSHable logs `native.connection.cancel-timeout` and finishes locking.
+
+## Linux Desktop Status
+
+Settings reports sleep, screen lock, and idle separately. **Depends on your desktop** means SSHable can observe a signal or hint, and the session must provide it for locking to work. This includes the logind idle hint, which some desktops never set. For sleep, this status also covers an active subscription without a delay inhibitor. When all three sources are unavailable, Hosts offers a reminder to lock the store by hand.
+
+The signal handlers and idle recovery can be checked with a private D-Bus session. Full desktop checks on GNOME, KDE, Xfce, Cinnamon, and Sway remain pending. Wayland's ext-idle-notify is a candidate where the compositor advertises it. It needs a Wayland session and support from the running compositor, so SSHable does not count it as an available trigger today.
+
+## Recovering Settings
+
+If SSHable cannot read some machine settings, the window reports the problem and gives the path of the preserved copy. It keeps settings that can be read. When the idle timeout or lock policy cannot be read, SSHable uses 15 minutes and closes connections on lock. If the store path was lost, open the existing store before creating one.
 
 ## Memory
 

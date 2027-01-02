@@ -30,6 +30,8 @@ pub use crate::fido::{SoftwareKey, SoftwareKeys};
 pub use crate::scan::{HostKey, scan};
 pub use crate::settings::{Settings, Shortcuts, WhileLocked};
 pub use crate::shell::run;
+#[cfg(feature = "testing")]
+pub use crate::shell::termination_signal;
 pub use crate::store::{
     Body, Change, Cost, Host, HostInput, HostSummary, Key, KeyInput, KeyKind, KeySummary, KeyType,
     QuickSecret, SecretInput, SecurityKey, Seen, Store, StoreError, Totp, TotpAlgorithm,

@@ -45,10 +45,23 @@ export type Ask = { name: string; pin: string | null };
 /** An SSH key on a connected security key. */
 export type FoundKey = { application: string; user: string; fingerprint: string };
 
+export type TriggerAvailability = "checking" | "unavailable" | "desktopDependent" | "available";
+
 export type Status = {
   store: StoreState;
   path: string | null;
   problem: string | null;
+  lockTriggers: {
+    sleep: TriggerAvailability;
+    screenLock: TriggerAvailability;
+    idle: TriggerAvailability;
+  } | null;
+  settingsProblem: string | null;
+  seenWarning: string | null;
+  startupProblem: string | null;
+  previousCopy: PreviousCopy | null;
+  usingPreviousCopy: boolean;
+  recoveredCopyNotice: string | null;
   hosts: HostView[];
   keys: KeyView[];
   /** Whether the store opens with a password. */
@@ -110,6 +123,12 @@ export function failureText(error: unknown): string {
   return String(error);
 }
 
+export type PreviousCopy = { epoch: number; modified: number | null };
+
+export function isDamaged(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "kind" in error && error.kind === "damaged";
+}
+
 export function isRollback(error: unknown): boolean {
   return typeof error === "object" && error !== null && (error as Failure).kind === "rollback";
 }
@@ -140,12 +159,16 @@ export type RotationView = {
   recoveryKey: string | null;
 };
 
+export type CredentialChange = "addPassword" | "enrollKey" | "makeRecoveryKey" | "registerProvider";
+
 export const api = {
   status: () => invoke<Status>("status"),
   createStore: (password: string) => invoke<void>("create_store", { password }),
   unlock: (password: string, anyway = false) => invoke<void>("unlock", { password, anyway }),
   unlockWithKey: (pin: string | null, anyway = false) =>
     invoke<void>("unlock_with_key", { pin, anyway }),
+  authorizeStoreChange: (change: CredentialChange, pin: string | null) =>
+    invoke<void>("authorize_store_change", { change, pin }),
   addSecurityKey: (name: string, password: string | null, pin: string | null) =>
     invoke<void>("add_security_key", { name, password, pin }),
   removeSecurityKey: (id: string) => invoke<void>("remove_security_key", { id }),
@@ -164,20 +187,24 @@ export const api = {
     invoke<KeyView>("add_found_key", { name, fingerprint }),
   lock: () => invoke<void>("lock"),
   openStore: () => invoke<boolean>("open_store"),
+  openPreviousStore: () => invoke<void>("open_previous_store"),
   exportStore: () => invoke<boolean>("export_store"),
   changePassword: (current: string, next: string) =>
     invoke<void>("change_password", { current, new: next }),
   removePassword: (current: string) => invoke<void>("remove_password", { current }),
   setPassword: (next: string) => invoke<void>("set_password", { new: next }),
   addHost: (form: HostForm) => invoke<string>("add_host", { form }),
-  editHost: (id: string, form: HostForm) => invoke<void>("edit_host", { id, form }),
+  editHost: (id: string, form: HostForm, storePassword: string | null = null) =>
+    invoke<void>("edit_host", { id, form, storePassword }),
   removeHost: (id: string) => invoke<void>("remove_host", { id }),
   enableHost: (id: string) => invoke<void>("enable_host", { id }),
   disableHost: (id: string) => invoke<void>("disable_host", { id }),
-  retry: () => invoke<void>("retry"),
-  testHost: (id: string | null, form: HostForm) => invoke<void>("test_host", { id, form }),
+  retry: (id: string) => invoke<void>("retry", { id }),
+  testHost: (id: string | null, form: HostForm, storePassword: string | null = null) =>
+    invoke<void>("test_host", { id, form, storePassword }),
   scanHost: (address: string, port: number) => invoke<HostKey[]>("scan_host", { address, port }),
-  addKey: (form: KeyForm) => invoke<KeyView>("add_key", { form }),
+  addKey: (form: KeyForm, storePassword: string | null = null) =>
+    invoke<KeyView>("add_key", { form, storePassword }),
   importKey: (name: string, passphrase: string | null) =>
     invoke<KeyView | null>("import_key", { name, passphrase }),
   removeKey: (id: string) => invoke<void>("remove_key", { id }),

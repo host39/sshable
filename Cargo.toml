@@ -20,7 +20,9 @@ arboard = { version = "3.7", default-features = false, features = ["wayland-data
 # key agreement and HKDF. The same RustCrypto versions `ssh-key` and RSAuth's vault build.
 aes = "0.9"
 cbc = "0.2"
+async-signal = "0.2"
 ciborium = "0.2"
+futures-lite = "2"
 hkdf = "0.13"
 p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "std"] }
 # Only for the software security key of the tests; `ssh-key` builds it anyway.

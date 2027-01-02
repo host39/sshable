@@ -29,6 +29,10 @@ impl Scratch {
         }
         .save(&settings)
         .expect("settings saved");
+        self.app_from(settings)
+    }
+
+    fn app_from(&self, settings: PathBuf) -> App {
         App::new(
             Paths {
                 settings,
@@ -47,6 +51,28 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn starts_and_reports_settings_salvage() {
+    let scratch = Scratch::new("settings-salvage");
+    for (name, input, expected_idle) in [
+        ("empty", "", 15),
+        ("unknown", r#"{"future":true,"idleLockMinutes":30}"#, 30),
+        (
+            "misspelled",
+            r#"{"whileLocked":"closeAl","idleLockMinutes":45}"#,
+            45,
+        ),
+    ] {
+        let settings = scratch.0.join(format!("{name}.json"));
+        std::fs::write(&settings, input).expect("damaged settings");
+        let app = scratch.app_from(settings);
+        assert_eq!(app.status().store, StoreState::Missing);
+        assert!(app.status().settings_problem.is_some());
+        assert_eq!(app.settings_form().idle_lock_minutes, expected_idle);
+        assert_eq!(app.settings_form().while_locked, WhileLocked::CloseAll);
     }
 }
 
@@ -174,14 +200,60 @@ fn edits_keep_untouched_secrets_and_removes_hosts() {
 }
 
 #[test]
+fn changing_trust_in_a_passwordless_store_requires_new_login_input() {
+    const HOST_KEY: &str = include_str!("../../tests/fixtures/security-keys.pub");
+    let scratch = Scratch::new("passwordless-trust");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    let first = SoftwareKey::new(Some(PIN));
+    let second = SoftwareKey::new(Some(PIN));
+    for (device, name) in [(&first, "Desk"), (&second, "Spare")] {
+        scratch.2.unplug_all();
+        scratch.2.plug(device);
+        app.add_security_key(name, Some(PASSWORD), Some(PIN))
+            .expect("enrolled");
+    }
+    app.remove_password(PASSWORD).expect("passwordless store");
+    let id = app.add_host(form("router")).expect("added");
+    let draft = || HostForm {
+        host_keys: vec![HOST_KEY.lines().next().expect("fixture key").to_owned()],
+        password: SecretChange::Keep,
+        ..form("router")
+    };
+
+    for error in [
+        app.test(Some(&id), draft())
+            .expect_err("test refuses retained credentials"),
+        app.edit_host(&id, draft())
+            .expect_err("save refuses retained credentials"),
+    ] {
+        assert!(
+            error.message.contains("re-enter the host password"),
+            "{error}"
+        );
+    }
+    app.edit_host(
+        &id,
+        HostForm {
+            password: SecretChange::Set("re-entered host password".to_owned()),
+            ..draft()
+        },
+    )
+    .expect("fresh input permits the pin change");
+}
+
+#[test]
 fn generated_keys_come_back_with_their_public_key() {
     let scratch = Scratch::new("keys");
     let app = scratch.app();
     app.create(PASSWORD).expect("created");
     let key = app
-        .add_key(KeyForm::Generate {
-            name: "laptop".to_owned(),
-        })
+        .add_key(
+            KeyForm::Generate {
+                name: "laptop".to_owned(),
+            },
+            None,
+        )
         .expect("generated");
     assert!(key.public.starts_with("ssh-ed25519 "));
     assert_eq!(key.kind, "file");
@@ -455,6 +527,28 @@ fn never_removes_the_last_way_in() {
         .collect();
     app.remove_security_key(&ids[0]).expect("one remains");
     assert!(app.remove_security_key(&ids[1]).is_err(), "the last way in");
+    assert!(
+        app.new_recovery_key(None)
+            .expect_err("existing key must approve")
+            .message
+            .contains("Confirm this change")
+    );
+    assert!(
+        app.add_security_key("New Key", None, Some(PIN))
+            .expect_err("existing key must approve")
+            .message
+            .contains("Confirm this change")
+    );
+    assert!(
+        app.set_password("another long password").is_err(),
+        "existing key must approve"
+    );
+    app.authorize_store_change(CredentialChange::AddPassword, Some(PIN))
+        .expect("existing key authorized a new password");
+    assert!(
+        app.new_recovery_key(None).is_err(),
+        "approval cannot be used for another action"
+    );
     app.set_password("another long password").expect("set");
     app.remove_security_key(&ids[1])
         .expect("the password remains");
@@ -462,6 +556,86 @@ fn never_removes_the_last_way_in() {
     assert!(app.unlock_with_key(Some(PIN), false).is_err());
     app.unlock("another long password", false)
         .expect("unlocked");
+}
+
+#[test]
+fn passwordless_enrollment_proof_survives_a_new_key_pin_prompt_and_can_only_be_used_once() {
+    let scratch = Scratch::new("authorize-enrollment");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    for name in ["First", "Second"] {
+        scratch.2.unplug_all();
+        let key = SoftwareKey::new(Some(PIN));
+        scratch.2.plug(&key);
+        app.add_security_key(name, Some(PASSWORD), Some(PIN))
+            .expect("enrolled");
+    }
+    app.remove_password(PASSWORD).expect("hardware-only store");
+    app.authorize_store_change(CredentialChange::EnrollKey, Some(PIN))
+        .expect("existing key confirmed");
+
+    scratch.2.unplug_all();
+    let replacement = SoftwareKey::new(Some(PIN));
+    scratch.2.plug(&replacement);
+    assert_eq!(
+        app.add_security_key("Third", None, None)
+            .expect_err("new key asks for a PIN")
+            .kind,
+        "pin"
+    );
+    app.add_security_key("Third", None, Some(PIN))
+        .expect("enrolled after PIN");
+    assert!(
+        app.add_security_key("Fourth", None, Some(PIN))
+            .expect_err("confirmation was consumed")
+            .message
+            .contains("Confirm this change")
+    );
+}
+
+#[test]
+fn registering_a_pkcs11_provider_requires_a_store_credential() {
+    let scratch = Scratch::new("authorize-provider");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    let public = app
+        .add_key(
+            KeyForm::Generate {
+                name: "Fixture".to_owned(),
+            },
+            None,
+        )
+        .expect("fixture key")
+        .public;
+    let token = |name: &str| KeyForm::Pkcs11 {
+        name: name.to_owned(),
+        provider: "/usr/lib/sshable-test-placeholder.so".to_owned(),
+        public: public.clone(),
+        pin: None,
+    };
+    assert!(app.add_key(token("Missing password"), None).is_err());
+    assert!(app.add_key(token("Wrong password"), Some("wrong")).is_err());
+    assert_eq!(app.status().keys.len(), 1);
+    app.add_key(token("With password"), Some(PASSWORD))
+        .expect("password authorized provider");
+
+    for name in ["First", "Second"] {
+        scratch.2.unplug_all();
+        let key = SoftwareKey::new(Some(PIN));
+        scratch.2.plug(&key);
+        app.add_security_key(name, Some(PASSWORD), Some(PIN))
+            .expect("enrolled");
+    }
+    app.remove_password(PASSWORD).expect("hardware-only store");
+    app.authorize_store_change(CredentialChange::AddPassword, Some(PIN))
+        .expect("authorized a different action");
+    assert!(app.add_key(token("Unconfirmed"), None).is_err());
+    app.authorize_store_change(CredentialChange::RegisterProvider, Some(PIN))
+        .expect("existing key confirmed");
+    app.add_key(token("With security key"), None)
+        .expect("security key authorized provider");
+    assert!(app.add_key(token("Reused confirmation"), None).is_err());
+    assert_eq!(app.status().keys.len(), 3);
 }
 
 #[test]
@@ -520,7 +694,7 @@ fn the_recovery_key_opens_the_store_and_sets_a_new_password() {
     let scratch = Scratch::new("recovery");
     let app = scratch.app();
     app.create(PASSWORD).expect("created");
-    app.add_host(form("router")).expect("host");
+    let id = app.add_host(form("router")).expect("host");
     assert!(!app.status().recovery_key, "none unless asked for");
     let first = app.new_recovery_key(Some(PASSWORD)).expect("made");
     let second = app.new_recovery_key(Some(PASSWORD)).expect("made again");
@@ -536,12 +710,62 @@ fn the_recovery_key_opens_the_store_and_sets_a_new_password() {
     app.recover(&second.to_lowercase(), NEW, false)
         .expect("recovered");
     assert_eq!(app.status().hosts.len(), 1);
+    let failure = app
+        .test(Some(&id), form("router"))
+        .expect_err("no host key in the draft");
+    assert!(
+        failure.message.contains("No host key is pinned"),
+        "{failure}"
+    );
     app.lock();
     assert!(app.unlock(PASSWORD, false).is_err());
     app.unlock(NEW, false).expect("the new password");
     app.remove_recovery_key().expect("removed");
     app.lock();
     assert!(app.recover(&second, NEW, false).is_err());
+}
+
+#[test]
+fn unreadable_history_can_be_accepted_with_a_security_key_or_recovery_key() {
+    for with_key in [false, true] {
+        let scratch = Scratch::new(if with_key {
+            "seen-key"
+        } else {
+            "seen-recovery"
+        });
+        let app = scratch.app();
+        app.create(PASSWORD).expect("created");
+        let device = SoftwareKey::new(Some(PIN));
+        scratch.2.plug(&device);
+        app.add_security_key("Desk", Some(PASSWORD), Some(PIN))
+            .expect("enrolled");
+        let recovery = app.new_recovery_key(Some(PASSWORD)).expect("recovery key");
+        drop(app);
+        let history = scratch.0.join("state/seen.json");
+        std::fs::write(&history, b"{").expect("damaged rollback history");
+        let app = scratch.app();
+
+        let unlock = |anyway| {
+            if with_key {
+                app.unlock_with_key(Some(PIN), anyway)
+            } else {
+                app.recover(&recovery, PASSWORD, anyway)
+            }
+        };
+        assert_eq!(
+            unlock(false).expect_err("needs acknowledgment").kind,
+            "rollback"
+        );
+        assert_eq!(app.status().store, StoreState::Locked);
+        unlock(true).expect("credential accepted");
+        assert_eq!(app.status().store, StoreState::Unlocked);
+        assert!(
+            app.status()
+                .seen_warning
+                .expect("history notice")
+                .contains("seen.json")
+        );
+    }
 }
 
 #[test]
@@ -655,4 +879,41 @@ fn a_changed_way_in_or_a_lock_stops_a_rotation() {
     );
     app.lock();
     app.unlock("another long password", false).expect("kept");
+}
+
+#[test]
+fn an_unreadable_store_offers_the_previous_copy_and_preserves_the_original() {
+    let scratch = Scratch::new("previous-copy");
+    let app = scratch.app();
+    app.create(PASSWORD).expect("created");
+    app.add_host(form("first")).expect("saved");
+    app.add_host(HostForm {
+        address: "192.0.2.41".to_owned(),
+        ..form("second")
+    })
+    .expect("saved again");
+    drop(app);
+    let path = scratch.0.join("data/store.sshable");
+    std::fs::write(&path, b"{").expect("store damaged");
+
+    let app = scratch.app();
+    let status = app.status();
+    assert!(status.problem.is_some());
+    assert!(status.previous_copy.is_some());
+    app.open_previous_store().expect("select previous");
+    assert!(app.status().using_previous_copy);
+    assert!(app.unlock("wrong password here", false).is_err());
+    assert_eq!(std::fs::read(&path).expect("untouched damage"), b"{");
+
+    app.unlock(PASSWORD, false).expect("restore selected copy");
+    let status = app.status();
+    assert_eq!(status.store, StoreState::Unlocked);
+    assert_eq!(status.hosts.len(), 1);
+    assert_eq!(status.hosts[0].name, "first");
+    assert!(
+        status
+            .recovered_copy_notice
+            .expect("preservation notice")
+            .contains(".damaged-")
+    );
 }

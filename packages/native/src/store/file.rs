@@ -82,6 +82,15 @@ fn private_directory(directory: &Path) -> io::Result<()> {
 /// Writes `bytes` to a new `0600` file beside `path`, syncs it, renames it over `path` and syncs
 /// the directory: a crash leaves the old file or the new one, never half of either.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_atomic_checked(path, bytes, || Ok(()))
+}
+
+/// Runs `check` after the new bytes are durable and just before replacing `path`.
+pub(crate) fn write_atomic_checked<E: From<io::Error>>(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
     let directory = path
         .parent()
         .ok_or_else(|| io::Error::other("the path has no folder"))?;
@@ -91,7 +100,7 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     match fs::remove_file(&temporary) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.into()),
     }
     let mut file = OpenOptions::new()
         .write(true)
@@ -100,6 +109,11 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .open(&temporary)?;
     file.write_all(bytes)?;
     file.sync_all()?;
+    if let Err(error) = check() {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
     fs::rename(&temporary, path)?;
-    File::open(directory)?.sync_all()
+    File::open(directory)?.sync_all()?;
+    Ok(())
 }

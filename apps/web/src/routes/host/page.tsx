@@ -29,6 +29,26 @@ function settle(change: SecretChange): SecretChange {
   return change.action === "set" && change.value === "" ? { action: "keep" } : change;
 }
 
+function needsHostKeyConfirmation(
+  host: HostView | undefined,
+  pinned: HostKey[],
+  password: SecretChange,
+  totp: SecretChange,
+  key: string | null
+): boolean {
+  if (
+    !host ||
+    !pinned.some((candidate) => !host.hostKeys.some((item) => item.key === candidate.key))
+  ) {
+    return false;
+  }
+  return (
+    (host.password && settle(password).action === "keep") ||
+    (host.totp && settle(totp).action === "keep") ||
+    (host.key !== null && host.key === key)
+  );
+}
+
 /** Add Host and Edit Host (#16): the fields, the host keys to trust and Test Connection. */
 const HostPage: FC = () => {
   const { id } = useParams();
@@ -62,11 +82,13 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
   const [secrets, setSecrets] = useState<QuickSecretDraft[]>(() => secretDrafts(host));
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<Note | null>(null);
+  const [storePassword, setStorePassword] = useState("");
   const [managingKeys, setManagingKeys] = useState(false);
   const keys = status?.keys ?? [];
   // The chosen key can be removed on the Keys page.
   const chosenKey = keys.find((item) => item.id === key)?.id ?? null;
   const title = host ? "Edit Host" : "Add Host";
+  const needsConfirmation = needsHostKeyConfirmation(host, pinned, password, totp, chosenKey);
 
   const form = (): HostForm => ({
     name: name.trim(),
@@ -96,7 +118,9 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
     event.preventDefault();
     run("save", async () => {
       if (host) {
-        await api.editHost(host.id, form());
+        const confirmation = needsConfirmation ? storePassword || null : null;
+        setStorePassword("");
+        await api.editHost(host.id, form(), confirmation);
       } else {
         await api.addHost(form());
       }
@@ -107,7 +131,9 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
 
   const test = () =>
     run("test", async () => {
-      await api.testHost(host?.id ?? null, form());
+      const confirmation = needsConfirmation ? storePassword || null : null;
+      setStorePassword("");
+      await api.testHost(host?.id ?? null, form(), confirmation);
       setNote({ text: "The connection works.", error: false });
     });
 
@@ -127,6 +153,12 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
         </Link>
       </header>
       <form onSubmit={save} className="flex flex-col gap-3">
+        {host && (
+          <p className="hint">
+            Changing the address, port, or user, or removing a trusted host key, closes the current
+            connection when you save.
+          </p>
+        )}
         <div className="panel">
           <label className="field-label">
             Name
@@ -200,6 +232,13 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
           />
         </div>
 
+        {needsConfirmation && (
+          <HostKeyConfirmation
+            hasPassword={status?.password ?? false}
+            password={storePassword}
+            onChange={setStorePassword}
+          />
+        )}
         <QuickSecrets secrets={secrets} onChange={setSecrets} />
 
         <HostKeys
@@ -258,6 +297,36 @@ const KeyField: FC<KeyFieldProps> = ({ keys, value, onChange, onManage }) => (
     </button>
   </>
 );
+
+const HostKeyConfirmation: FC<{
+  hasPassword: boolean;
+  password: string;
+  onChange: (password: string) => void;
+}> = ({ hasPassword, password, onChange }) => {
+  if (!hasPassword) {
+    return (
+      <p className="panel text-sm">
+        Re-enter the sign-in secrets you want to keep. Clear the SSH key or choose a different one
+        before trusting the new host key.
+      </p>
+    );
+  }
+  return (
+    <div className="panel">
+      <label className="field-label">
+        Store Password
+        <input
+          className="field"
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      </label>
+      <p className="hint">Confirm to use the stored sign-in credentials with a new host key.</p>
+    </div>
+  );
+};
 
 type HostKeysProps = {
   address: string;

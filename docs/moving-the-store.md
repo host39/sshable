@@ -27,3 +27,15 @@ The default store is `$XDG_DATA_HOME/sshable/store.sshable` on Linux and `~/Libr
 ## Tests
 
 `packages/native/src/store/tests.rs` exports a store, opens the copy with other data and state folders, and checks that it holds the hosts with their host keys, no path of the first machine, and none of the first machine's later changes. `an_exported_store_connects_on_another_machine` in `apps/dca/tests/connect.rs` does the same against the test `sshd` and enables the moved host with the host key pinned before the export.
+
+## If another program replaces the store
+
+On the next unlock, SSHable reads the file currently on disk and checks its epoch as usual. If the file was replaced, SSHable closes connections belonging to the previous version. While the store is open, SSHable checks for changes before saving. If the file changed, use **Export Store** in Settings to save the open version to another location. Then use **Open Store** to open the replacement.
+
+A synced folder can contain changes from another machine. SSHable cannot merge those changes with the open version. Close the store before letting another program update its file.
+
+## If the Store Is Damaged
+
+Choose **Open Previous Copy** when SSHable offers one. The window shows the copy's saved date and epoch. Unlocking the selected copy restores it and keeps the damaged file beside the store with a `.damaged-` suffix. If a credential fails, neither the primary nor the previous copy is replaced.
+
+The restored copy may have older credentials or trusted host keys. Choose it only if you trust it.

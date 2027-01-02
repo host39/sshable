@@ -1,7 +1,8 @@
-import { api, failureText, isRollback } from "@web/api";
+import { api, failureText, isDamaged, isRollback } from "@web/api";
 import Button from "@web/components/Button/Button";
 import { PageTitle } from "@web/components/Layout/PageTitle";
 import { KeyRequest } from "@web/components/Store/KeyRequest";
+import { PreviousStore } from "@web/components/Store/PreviousStore";
 import { Recover } from "@web/components/Store/Recover";
 import { useStatus } from "@web/status/StatusProvider";
 import { type FC, type FormEvent, useState } from "react";
@@ -13,6 +14,12 @@ export const UnlockStore: FC = () => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [rollback, setRollback] = useState(false);
+  const [damaged, setDamaged] = useState(false);
+
+  const noteFailure = (failure: unknown) => {
+    setRollback(isRollback(failure));
+    setDamaged(isDamaged(failure));
+  };
 
   const unlock = async (anyway: boolean) => {
     setBusy(true);
@@ -24,7 +31,7 @@ export const UnlockStore: FC = () => {
       await refresh();
     } catch (failure) {
       setError(failureText(failure));
-      setRollback(isRollback(failure));
+      noteFailure(failure);
     } finally {
       setBusy(false);
     }
@@ -48,6 +55,15 @@ export const UnlockStore: FC = () => {
       <h1 id="unlock-heading" className="page-heading">
         Locked
       </h1>
+      {status?.usingPreviousCopy && (
+        <p className="panel text-sm">
+          The previous copy can contain older credentials and trusted keys. Unlock it only if you
+          trust it.
+        </p>
+      )}
+      {damaged && status?.previousCopy && !status.usingPreviousCopy && (
+        <PreviousStore copy={status.previousCopy} />
+      )}
       {status?.password && (
         <form onSubmit={submit} className="panel">
           <label className="field-label">
@@ -74,8 +90,8 @@ export const UnlockStore: FC = () => {
       {rollback && (
         <div className="panel">
           <p className="hint">
-            Open Anyway only if you copied an older store here on purpose. Changes made since that
-            copy are not in it.
+            Open Anyway if you trust this copy. SSHable could not confirm that it contains your
+            latest changes.
           </p>
           {status?.password && (
             <Button variant="red" disabled={busy || password === ""} onClick={() => unlock(true)}>
@@ -90,11 +106,11 @@ export const UnlockStore: FC = () => {
             request={unlockWithKey}
             label={rollback ? "Open Anyway with Security Key" : "Unlock with Security Key"}
             touch="Touch your security key when it blinks."
-            onFailure={(failure) => isRollback(failure) && setRollback(true)}
+            onFailure={noteFailure}
           />
         </div>
       )}
-      {status?.recoveryKey && <Recover anyway={rollback} onRollback={() => setRollback(true)} />}
+      {status?.recoveryKey && <Recover anyway={rollback} onFailure={noteFailure} />}
     </section>
   );
 };

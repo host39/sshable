@@ -23,8 +23,16 @@ pub enum StoreError {
     Locked,
     /// The file does not authenticate: damaged, or changed without the key.
     Damaged,
+    /// Another program replaced the store after this version was read.
+    Changed,
     /// The file is older than the one last opened on this machine.
     Rollback,
+    /// The last accepted store version used a different key.
+    StoreKeyChanged,
+    /// A previous copy was restored, but recovery could not set its new password.
+    RestoredPasswordFailed,
+    /// The state file needed to check for a rollback cannot be read.
+    SeenUnavailable,
     /// The form's input cannot be stored; the text says why.
     Invalid(&'static str),
     /// No host, key or quick secret has the given id.
@@ -56,8 +64,20 @@ impl fmt::Display for StoreError {
             Self::Damaged => {
                 formatter.write_str("The store file is damaged or was changed outside SSHable.")
             }
+            Self::Changed => formatter.write_str(
+                "The store changed on disk. In Settings, export a copy of the version you have open, then use Open Store to open the changed file.",
+            ),
             Self::Rollback => formatter
                 .write_str("This store file is older than the one last opened on this computer."),
+            Self::StoreKeyChanged => formatter.write_str(
+                "This copy uses a different store key from the one last used on this computer. If you rotated the key on another computer and trust this copy, choose Open Anyway.",
+            ),
+            Self::RestoredPasswordFailed => formatter.write_str(
+                "The previous copy was restored, but SSHable could not set the new password. The store is locked. Try the recovery key again.",
+            ),
+            Self::SeenUnavailable => formatter.write_str(
+                "SSHable could not read seen.json to check whether this copy is current. Choose Open Anyway only if you trust this copy.",
+            ),
             Self::Invalid(reason) => formatter.write_str(reason),
             Self::NotFound => formatter.write_str("That item is no longer in the store."),
             Self::InUse => {

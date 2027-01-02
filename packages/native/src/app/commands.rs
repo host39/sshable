@@ -7,9 +7,10 @@ use tauri::ipc::Invoke;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
+use crate::app::authorization::CredentialChange;
 use crate::app::{
     App, Failure, FoundKey, HostForm, KeyForm, KeyView, PickerView, Repeat, RotationView, ScanView,
-    SettingsForm, Status,
+    SettingsForm, StartupProblem, Status,
 };
 
 /// The label of the quick secret picker window (`tauri.conf.json`).
@@ -25,9 +26,11 @@ pub fn handler() -> impl Fn(Invoke) -> bool + Send + Sync + 'static {
         unlock,
         lock,
         open_store,
+        open_previous_store,
         export_store,
         unlock_with_key,
         add_security_key,
+        authorize_store_change,
         remove_security_key,
         cancel_request,
         change_password,
@@ -113,14 +116,41 @@ async fn run<T: Send + 'static>(
     handle: AppHandle,
     job: impl FnOnce(&App) -> Result<T, Failure> + Send + 'static,
 ) -> Result<T, Failure> {
-    tauri::async_runtime::spawn_blocking(move || job(&handle.state::<App>()))
-        .await
-        .map_err(|error| Failure::message(error.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(app) = handle.try_state::<App>() {
+            return job(&app);
+        }
+        let problem = handle.try_state::<StartupProblem>().map_or_else(
+            || "SSHable could not start.".to_owned(),
+            |problem| problem.0.to_string(),
+        );
+        Err(Failure::message(problem))
+    })
+    .await
+    .map_err(|error| Failure::message(error.to_string()))?
 }
 
 #[tauri::command]
 async fn status(handle: AppHandle) -> Result<Status, Failure> {
-    run(handle, |app| Ok(app.status())).await
+    if let Some(problem) = handle.try_state::<StartupProblem>() {
+        return Ok(Status {
+            startup_problem: Some(problem.0.to_string()),
+            ..Status::missing(None, None)
+        });
+    }
+    #[cfg(target_os = "linux")]
+    let lock_triggers = handle
+        .try_state::<std::sync::Arc<crate::triggers::LockMonitor>>()
+        .map(|monitor| monitor.availability());
+    #[cfg(not(target_os = "linux"))]
+    let lock_triggers = None;
+    run(handle, move |app| {
+        Ok(Status {
+            lock_triggers,
+            ..app.status()
+        })
+    })
+    .await
 }
 
 #[tauri::command]
@@ -165,6 +195,19 @@ async fn resume(
         tauri::async_runtime::spawn_blocking(move || handle.state::<App>().reconnect(&id));
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn authorize_store_change(
+    handle: AppHandle,
+    change: CredentialChange,
+    pin: Option<String>,
+) -> Result<(), Failure> {
+    let pin = pin.map(zeroize::Zeroizing::new);
+    run(handle, move |app| {
+        app.authorize_store_change(change, pin.as_ref().map(|value| value.as_str()))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -284,6 +327,11 @@ async fn lock(handle: AppHandle) -> Result<(), Failure> {
     .await
 }
 
+#[tauri::command]
+async fn open_previous_store(handle: AppHandle) -> Result<(), Failure> {
+    run(handle, App::open_previous_store).await
+}
+
 /// Open Store: picks a store file and opens it. `false` when the person cancelled.
 #[tauri::command]
 async fn open_store(handle: AppHandle) -> Result<bool, Failure> {
@@ -378,8 +426,21 @@ async fn add_host(handle: AppHandle, form: HostForm) -> Result<String, Failure> 
 }
 
 #[tauri::command]
-async fn edit_host(handle: AppHandle, id: String, form: HostForm) -> Result<(), Failure> {
-    run(handle, move |app| app.edit_host(&id, form)).await
+async fn edit_host(
+    handle: AppHandle,
+    id: String,
+    form: HostForm,
+    store_password: Option<String>,
+) -> Result<(), Failure> {
+    let store_password = store_password.map(zeroize::Zeroizing::new);
+    run(handle, move |app| {
+        app.edit_host_with_password(
+            &id,
+            form,
+            store_password.as_ref().map(|value| value.as_str()),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -398,17 +459,30 @@ async fn disable_host(handle: AppHandle, id: String) -> Result<(), Failure> {
 }
 
 #[tauri::command]
-async fn retry(handle: AppHandle) -> Result<(), Failure> {
-    run(handle, |app| {
-        app.retry();
+async fn retry(handle: AppHandle, id: String) -> Result<(), Failure> {
+    run(handle, move |app| {
+        app.retry(&id);
         Ok(())
     })
     .await
 }
 
 #[tauri::command]
-async fn test_host(handle: AppHandle, id: Option<String>, form: HostForm) -> Result<(), Failure> {
-    run(handle, move |app| app.test(id.as_deref(), form)).await
+async fn test_host(
+    handle: AppHandle,
+    id: Option<String>,
+    form: HostForm,
+    store_password: Option<String>,
+) -> Result<(), Failure> {
+    let store_password = store_password.map(zeroize::Zeroizing::new);
+    run(handle, move |app| {
+        app.test_with_password(
+            id.as_deref(),
+            form,
+            store_password.as_ref().map(|value| value.as_str()),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -421,8 +495,16 @@ async fn scan_host(
 }
 
 #[tauri::command]
-async fn add_key(handle: AppHandle, form: KeyForm) -> Result<KeyView, Failure> {
-    run(handle, move |app| app.add_key(form)).await
+async fn add_key(
+    handle: AppHandle,
+    form: KeyForm,
+    store_password: Option<String>,
+) -> Result<KeyView, Failure> {
+    let store_password = store_password.map(zeroize::Zeroizing::new);
+    run(handle, move |app| {
+        app.add_key(form, store_password.as_ref().map(|value| value.as_str()))
+    })
+    .await
 }
 
 #[tauri::command]
