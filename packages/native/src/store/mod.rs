@@ -71,6 +71,11 @@ pub(crate) enum HostEdit {
     Reconnect,
 }
 
+pub(crate) enum HostKeyProof<'a> {
+    Password(Option<&'a str>),
+    SecurityKey,
+}
+
 pub struct Store {
     path: PathBuf,
     seen: Seen,
@@ -782,22 +787,22 @@ impl Store {
 
     /// Saves the edit and reports whether it changes the host’s sign-in.
     pub fn edit_host(&mut self, id: &str, input: &HostInput) -> Result<bool, StoreError> {
-        self.edit_host_with_password(id, input, None)
+        self.edit_host_confirmed(id, input, HostKeyProof::Password(None))
             .map(|edit| edit != HostEdit::Unchanged)
     }
 
-    pub(crate) fn edit_host_with_password(
+    pub(crate) fn edit_host_confirmed(
         &mut self,
         id: &str,
         input: &HostInput,
-        store_password: Option<&str>,
+        proof: HostKeyProof<'_>,
     ) -> Result<HostEdit, StoreError> {
         let before = self.body()?;
         let mut body = before.clone();
         body.edit_host(id, input, &mut item_id)?;
         let old = before.host(id)?;
         let new = body.host(id)?;
-        self.confirm_host_keys(old, new, input, store_password)?;
+        self.confirm_host_keys(old, new, input, proof)?;
         let edit = if old.address != new.address
             || old.port != new.port
             || old.user != new.user
@@ -823,12 +828,12 @@ impl Store {
         &self,
         id: Option<&str>,
         input: &HostInput,
-        store_password: Option<&str>,
+        proof: HostKeyProof<'_>,
     ) -> Result<Zeroizing<Host>, StoreError> {
         let body = self.body()?;
         let draft = Zeroizing::new(body.draft(id, input)?);
         if let Some(id) = id {
-            self.confirm_host_keys(body.host(id)?, &draft, input, store_password)?;
+            self.confirm_host_keys(body.host(id)?, &draft, input, proof)?;
         }
         Ok(draft)
     }
@@ -838,7 +843,7 @@ impl Store {
         old: &Host,
         new: &Host,
         input: &HostInput,
-        store_password: Option<&str>,
+        proof: HostKeyProof<'_>,
     ) -> Result<(), StoreError> {
         let added = new.host_keys.iter().any(|key| !old.host_keys.contains(key));
         let keeps_credential = (old.password.is_some() && matches!(input.password, Change::Keep))
@@ -847,15 +852,16 @@ impl Store {
         if !added || !keeps_credential {
             return Ok(());
         }
-        if !self.has_password() {
-            return Err(StoreError::Invalid(
-                "Before trusting a new host key, re-enter the host password and one-time code secret you want to keep. Clear the SSH key or choose a different one.",
-            ));
-        }
-        match store_password {
-            Some(password) => self.confirm(Some(password)),
-            None => Err(StoreError::Invalid(
-                "Enter the store password to use the stored sign-in credentials with a new host key.",
+        match proof {
+            HostKeyProof::SecurityKey => Ok(()),
+            HostKeyProof::Password(Some(password)) if self.has_password() => {
+                self.confirm(Some(password))
+            }
+            HostKeyProof::Password(_) if !self.has_password() => Err(StoreError::Invalid(
+                "Verify a store security key, or re-enter the host password and one-time code secret and clear or replace the saved SSH key.",
+            )),
+            HostKeyProof::Password(_) => Err(StoreError::Invalid(
+                "Confirm with your store password or a store security key to use saved credentials with a new host key.",
             )),
         }
     }

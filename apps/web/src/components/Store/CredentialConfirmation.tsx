@@ -5,13 +5,14 @@ import type { FC } from "react";
 export const CredentialConfirmation: FC<{
   change: CredentialChange;
   onConfirmed: () => void;
-}> = ({ change, onConfirmed }) => (
+  label?: string;
+}> = ({ change, onConfirmed, label = "Verify an Existing Security Key" }) => (
   <KeyRequest
     request={async (pin, device) => {
       await api.authorizeStoreChange(change, pin, device);
       onConfirmed();
     }}
-    label="Verify an Existing Security Key"
+    label={label}
     touch="Touch an existing store security key when it blinks."
   />
 );
