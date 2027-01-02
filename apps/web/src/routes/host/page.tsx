@@ -1,4 +1,5 @@
 import {
+  type Ask,
   api,
   failureText,
   type HostForm,
@@ -17,12 +18,23 @@ import {
 } from "@web/components/Hosts/QuickSecrets";
 import { SecretField } from "@web/components/Hosts/SecretField";
 import { PageTitle } from "@web/components/Layout/PageTitle";
+import { WorkspaceDialog } from "@web/components/Layout/WorkspaceDialog";
 import { CredentialConfirmation } from "@web/components/Store/CredentialConfirmation";
+import { HostAsk } from "@web/components/Store/HostAsk";
 import KeysPage from "@web/routes/keys/page";
 import path from "@web/routes/path";
 import { useStatus } from "@web/status/StatusProvider";
-import { type FC, type FormEvent, type PropsWithChildren, useRef, useState } from "react";
-import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
+import {
+  type FC,
+  type FormEvent,
+  type PropsWithChildren,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { Navigate, useNavigate, useParams } from "react-router-dom";
+
+const STEPS = ["Connection", "Verify Host", "Sign In"] as const;
 
 type Note = { text: string; error: boolean };
 
@@ -110,6 +122,12 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
   const [storePassword, setStorePassword] = useState("");
   const [verifiedScope, setVerifiedScope] = useState<string | null>(null);
   const [managingKeys, setManagingKeys] = useState(false);
+  const [step, setStep] = useState(0);
+  const [discard, setDiscard] = useState(false);
+  const stepHeading = useRef<HTMLHeadingElement>(null);
+  const editing = Boolean(host);
+  const lastStep = step === STEPS.length - 1;
+  const ask = status?.ask;
   const keys = status?.keys ?? [];
   // The chosen key can be removed on the Keys page.
   const chosenKey = keys.find((item) => item.id === key)?.id ?? null;
@@ -128,6 +146,25 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
     hostKeys: pinned.map((item) => item.key),
   });
 
+  const [initialDraft] = useState(() => JSON.stringify(form()));
+  const goHome = () => navigate(path.home, { replace: true });
+  const dismiss = () => {
+    if (busy) return;
+    if (managingKeys) {
+      setManagingKeys(false);
+    } else if (discard) {
+      setDiscard(false);
+    } else if (JSON.stringify(form()) === initialDraft) {
+      goHome();
+    } else {
+      setDiscard(true);
+    }
+  };
+  const changeStep = (next: number) => {
+    setStep(next);
+    requestAnimationFrame(() => stepHeading.current?.focus());
+  };
+
   const scope = getHostKeyScope(host, pinned, form());
   const scopeKey = JSON.stringify(scope);
 
@@ -145,6 +182,11 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
 
   const save = (event: FormEvent) => {
     event.preventDefault();
+    if (busy) return;
+    if (!editing && !lastStep) {
+      changeStep(step + 1);
+      return;
+    }
     run("save", async () => {
       if (host) {
         const confirmation = scope ? storePassword || null : null;
@@ -155,7 +197,7 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
         await api.addHost(form());
       }
       await refresh();
-      navigate(path.home);
+      goHome();
     });
   };
 
@@ -172,21 +214,32 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
     });
   };
 
-  // In place of the form rather than on its own route, so what was typed stays.
-  if (managingKeys) {
-    return <KeysPage onDone={() => setManagingKeys(false)} />;
-  }
   return (
-    <section aria-labelledby="host-heading" className="flex flex-col gap-3">
-      <PageTitle page={title} />
-      <header className="page-header">
-        <h1 id="host-heading" className="page-heading">
-          {title}
-        </h1>
-        <Link to={path.home} className="text-button">
-          Cancel
-        </Link>
-      </header>
+    <EditorFrame
+      title={title}
+      editing={editing}
+      step={step}
+      busy={busy}
+      discard={discard}
+      managingKeys={managingKeys}
+      ask={ask}
+      pins={pinned.length}
+      onDismiss={dismiss}
+      onDiscard={goHome}
+      onKeepEditing={() => {
+        setDiscard(false);
+        requestAnimationFrame(() => stepHeading.current?.focus());
+      }}
+      onDoneWithKeys={() => {
+        setManagingKeys(false);
+        requestAnimationFrame(() => stepHeading.current?.focus());
+      }}
+      onBack={() => changeStep(step - 1)}
+      onTest={test}
+    >
+      <h2 className="sr-only" ref={stepHeading} tabIndex={-1}>
+        {editing ? "Host settings" : STEPS[step]}
+      </h2>
       <form
         id="host-details-form"
         ref={detailsForm}
@@ -199,108 +252,113 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
             connection when you save.
           </p>
         )}
-        <div className="panel">
-          <label className="field-label">
-            Name
-            <input
-              className="field"
-              value={name}
-              maxLength={64}
-              onChange={(event) => setName(event.target.value)}
-              required
-            />
-          </label>
-          <label className="field-label">
-            Address
-            <input
-              className="field"
-              value={address}
-              spellCheck={false}
-              placeholder="nas.home or 192.168.1.20"
-              onChange={(event) => setAddress(event.target.value)}
-              required
-            />
-          </label>
-          <div className="flex gap-3">
-            <label className="field-label flex-1">
-              User
+        <div hidden={!editing && step !== 0}>
+          <div className="panel">
+            <label className="field-label">
+              Name
               <input
                 className="field"
-                value={user}
+                value={name}
+                data-dialog-focus
+                maxLength={64}
+                onChange={(event) => setName(event.target.value)}
+                required
+              />
+            </label>
+            <label className="field-label">
+              Address
+              <input
+                className="field"
+                value={address}
                 spellCheck={false}
-                autoCapitalize="off"
-                onChange={(event) => setUser(event.target.value)}
+                placeholder="nas.home or 192.168.1.20"
+                onChange={(event) => {
+                  setAddress(event.target.value);
+                  setPinned(saved.hostKeys);
+                }}
                 required
               />
             </label>
-            <label className="field-label w-24">
-              Port
-              <input
-                className="field"
-                type="number"
-                min={1}
-                max={65535}
-                value={port}
-                onChange={(event) => setPort(event.target.value)}
-                required
-              />
-            </label>
+            <div className="flex gap-3">
+              <label className="field-label flex-1">
+                User
+                <input
+                  className="field"
+                  value={user}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  onChange={(event) => setUser(event.target.value)}
+                  required
+                />
+              </label>
+              <label className="field-label w-24">
+                Port
+                <input
+                  className="field"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={port}
+                  onChange={(event) => {
+                    setPort(event.target.value);
+                    setPinned(saved.hostKeys);
+                  }}
+                  required
+                />
+              </label>
+            </div>
           </div>
         </div>
+        <div hidden={!editing && step !== 1}>
+          <HostKeys
+            key={JSON.stringify([address.trim(), port])}
+            address={address.trim()}
+            port={Number(port)}
+            pinned={pinned}
+            onChange={setPinned}
+            busy={busy !== null}
+          />
 
-        <HostKeys
-          key={JSON.stringify([address.trim(), port])}
-          address={address.trim()}
-          port={Number(port)}
-          pinned={pinned}
-          onChange={setPinned}
-          busy={busy !== null}
-        />
-
-        <div className="panel">
-          <h2 className="text-sm font-semibold">Sign-In Options</h2>
-          <OptionalField
-            label="Add Password"
-            active={Boolean(host?.password) || password.action !== "keep"}
-          >
-            <SecretField
+          {!editing && pinned.length === 0 && (
+            <p className="hint mt-2">You can verify later. The host will be saved disconnected.</p>
+          )}
+        </div>
+        <div className="flex flex-col gap-3" hidden={!editing && !lastStep}>
+          <div className="panel">
+            <h2 className="text-sm font-semibold">Sign-In Options</h2>
+            <OptionalSecret
               label="Password"
-              stored={host?.password ?? false}
+              stored={host?.password}
               change={password}
               onChange={setPassword}
             />
-          </OptionalField>
-          <OptionalField label="Choose SSH Key" active={chosenKey !== null}>
-            <KeyField
-              keys={keys}
-              value={chosenKey}
-              onChange={setKey}
-              onManage={() => setManagingKeys(true)}
-            />
-          </OptionalField>
-          <OptionalField label="Add Passkey" active={chosenSecurityKey !== null}>
-            <PasskeyField
-              keys={passkeys}
-              value={chosenSecurityKey}
-              onChange={setSecurityKey}
-              onManage={() => setManagingKeys(true)}
-            />
-          </OptionalField>
-          <OptionalField
-            label="Add TOTP Secret"
-            active={Boolean(host?.totp) || totp.action !== "keep"}
-          >
-            <SecretField
+            <OptionalField label="Choose SSH Key" active={chosenKey !== null}>
+              <KeyField
+                keys={keys}
+                value={chosenKey}
+                onChange={setKey}
+                onManage={() => setManagingKeys(true)}
+              />
+            </OptionalField>
+            <OptionalField label="Add Passkey" active={chosenSecurityKey !== null}>
+              <PasskeyField
+                keys={passkeys}
+                value={chosenSecurityKey}
+                onChange={setSecurityKey}
+                onManage={() => setManagingKeys(true)}
+              />
+            </OptionalField>
+            <OptionalSecret
               label="TOTP Secret"
-              stored={host?.totp ?? false}
+              stored={host?.totp}
               change={totp}
               onChange={setTotp}
               hint="A base32 secret or an otpauth:// link."
             />
-          </OptionalField>
-        </div>
+          </div>
 
-        <QuickSecrets secrets={secrets} onChange={setSecrets} />
+          <QuickSecrets secrets={secrets} onChange={setSecrets} />
+        </div>
 
         <HostKeyConfirmation
           scope={scope}
@@ -325,17 +383,137 @@ const HostEditor: FC<{ host?: HostView }> = ({ host }) => {
           {note.text}
         </p>
       )}
-      <div className="flex justify-end gap-2">
-        <Button variant="white" disabled={busy !== null} onClick={test}>
-          {busy === "test" ? "Testing" : "Test Connection"}
-        </Button>
-        <Button type="submit" form="host-details-form" disabled={busy !== null}>
-          {busy === "save" ? "Saving" : "Save"}
-        </Button>
-      </div>
-    </section>
+    </EditorFrame>
   );
 };
+
+type EditorFrameProps = PropsWithChildren<{
+  title: string;
+  editing: boolean;
+  step: number;
+  busy: string | null;
+  discard: boolean;
+  managingKeys: boolean;
+  ask: Ask | null | undefined;
+  pins: number;
+  onDismiss: () => void;
+  onDiscard: () => void;
+  onKeepEditing: () => void;
+  onDoneWithKeys: () => void;
+  onBack: () => void;
+  onTest: () => void;
+}>;
+
+function EditorFrame({
+  title,
+  editing,
+  step,
+  busy,
+  discard,
+  managingKeys,
+  ask,
+  pins,
+  onDismiss,
+  onDiscard,
+  onKeepEditing,
+  onDoneWithKeys,
+  onBack,
+  onTest,
+  children,
+}: EditorFrameProps) {
+  const keepEditing = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (discard) keepEditing.current?.focus();
+  }, [discard]);
+  const hideEditor = discard || managingKeys;
+  const saving = editing || step === STEPS.length - 1;
+  return (
+    <WorkspaceDialog title={title} onDismiss={onDismiss}>
+      <PageTitle page={title} />
+      <header className="dialog-header">
+        <h1 className="page-heading">{managingKeys ? "Manage Credentials" : title}</h1>
+        <button type="button" className="text-button" disabled={busy !== null} onClick={onDismiss}>
+          {managingKeys ? "Back to Host" : "Cancel"}
+        </button>
+      </header>
+      {!editing && !hideEditor && <WizardProgress step={step} />}
+      {ask && (
+        <div className="dialog-prompt">
+          <HostAsk key={ask.name} ask={ask} />
+        </div>
+      )}
+      <div className="dialog-scroll">
+        {discard && (
+          <section className="panel" aria-label="Discard changes">
+            <p>Discard your unsaved changes?</p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="red" onClick={onDiscard}>
+                Discard Changes
+              </Button>
+              <Button ref={keepEditing} variant="white" onClick={onKeepEditing}>
+                Keep Editing
+              </Button>
+            </div>
+          </section>
+        )}
+        {managingKeys && <KeysPage onDone={onDoneWithKeys} />}
+        <div hidden={hideEditor}>{children}</div>
+      </div>
+      {!hideEditor && (
+        <footer className="dialog-footer">
+          {!editing && step > 0 && (
+            <Button variant="white" disabled={busy !== null} onClick={onBack}>
+              Back
+            </Button>
+          )}
+          {saving && (
+            <Button variant="white" disabled={busy !== null || pins === 0} onClick={onTest}>
+              {busy === "test" ? "Testing…" : "Test Connection"}
+            </Button>
+          )}
+          <Button type="submit" form="host-details-form" disabled={busy !== null}>
+            {editorAction(saving, busy, step, pins)}
+          </Button>
+        </footer>
+      )}
+    </WorkspaceDialog>
+  );
+}
+
+function WizardProgress({ step }: { step: number }) {
+  return (
+    <ol className="wizard-steps" aria-label="Add Host progress">
+      {STEPS.map((label, index) => (
+        <li
+          key={label}
+          aria-current={index === step ? "step" : undefined}
+          data-completed={index < step}
+        >
+          {label}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function editorAction(saving: boolean, busy: string | null, step: number, pins: number) {
+  if (saving) return busy === "save" ? "Saving…" : "Save Host";
+  return step === 1 && pins === 0 ? "Verify Later" : "Next";
+}
+
+function OptionalSecret({
+  stored,
+  ...props
+}: Omit<Parameters<typeof SecretField>[0], "stored"> & { stored?: boolean }) {
+  return (
+    <OptionalField
+      label={`Add ${props.label}`}
+      active={Boolean(stored) || props.change.action !== "keep"}
+    >
+      <SecretField {...props} stored={Boolean(stored)} />
+    </OptionalField>
+  );
+}
 
 const OptionalField: FC<PropsWithChildren<{ label: string; active: boolean }>> = ({
   label,

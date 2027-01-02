@@ -97,7 +97,7 @@ const PickerPage: FC = () => {
   return (
     <section
       aria-label="Quick Secrets"
-      className="flex h-screen flex-col gap-2 border border-gray-300 bg-white p-3 dark:border-gray-600 dark:bg-gray-800"
+      className="flex h-screen flex-col gap-2 bg-[var(--surface)] p-3"
     >
       <PageTitle page="Quick Secrets" />
       <input
@@ -127,8 +127,8 @@ const PickerPage: FC = () => {
               aria-current={index === current}
               className={`w-full rounded-md px-2 py-1.5 text-left text-sm ${
                 index === current
-                  ? "bg-blue-600 text-white"
-                  : "hover:bg-gray-100 dark:hover:bg-gray-700"
+                  ? "bg-[var(--selected)] text-[var(--accent)]"
+                  : "hover:bg-[var(--hover)]"
               }`}
               onMouseEnter={() => setSelected(index)}
               onClick={() => copy(choice)}

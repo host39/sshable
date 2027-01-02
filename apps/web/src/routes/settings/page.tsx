@@ -51,18 +51,18 @@ const SettingsPage: FC = () => {
       {form && (
         <Preferences initial={form} onSaved={setForm} triggers={status?.lockTriggers ?? null} />
       )}
-      <StartAtLogin enabled={login} onChange={setLogin} />
-      <Link
-        to={path.keys}
-        className="panel text-sm font-medium hover:bg-gray-50 dark:hover:bg-gray-700"
-      >
-        Keys
-      </Link>
-      <SecurityKeys />
-      {status?.password === false ? <SetPassword /> : <ChangePassword />}
-      <RecoveryKey />
-      <RotateKey />
-      <MoveStore />
+      <section className="settings-section" aria-labelledby="desktop-settings-heading">
+        <h2 id="desktop-settings-heading">Desktop</h2>
+        <StartAtLogin enabled={login} onChange={setLogin} />
+      </section>
+      <section className="settings-section" aria-labelledby="store-settings-heading">
+        <h2 id="store-settings-heading">Store</h2>
+        <SecurityKeys />
+        {status?.password === false ? <SetPassword /> : <ChangePassword />}
+        <RecoveryKey />
+        <RotateKey />
+        <MoveStore />
+      </section>
     </section>
   );
 };
@@ -143,6 +143,14 @@ const Preferences: FC<PreferencesProps> = ({ initial, onSaved, triggers }) => {
               address. Reconnect a host to use its new path.
             </span>
           </label>
+          <Message note={note("connections")} />
+          <Button type="submit" className="self-start">
+            Save
+          </Button>
+        </Panel>
+      </form>
+      <form onSubmit={save("locking")}>
+        <Panel title="Locking">
           <label className="field-label">
             When Locked
             <select
@@ -177,14 +185,14 @@ const Preferences: FC<PreferencesProps> = ({ initial, onSaved, triggers }) => {
               <dd>{triggerLabels[triggers.idle]}</dd>
             </dl>
           )}
-          <Message note={note("connections")} />
+          <Message note={note("locking")} />
           <Button type="submit" className="self-start">
             Save
           </Button>
         </Panel>
       </form>
       <form onSubmit={save("quick")}>
-        <Panel title="Quick Secrets">
+        <Panel title="Shortcuts and Clipboard">
           <div className="flex gap-3">
             <label className="field-label flex-1">
               Pick Shortcut

@@ -14,13 +14,13 @@ Until the store is unlocked every path shows the first two screens: host names a
 
 | Screen | What it does |
 | --- | --- |
-| Hosts | One row per host: name, `user@address`, status and an on and off switch. The reason shows under a row that failed, reconnects or could not be turned on, with Retry on a failed one. The row menu has Edit, Test Connection and Remove (asked twice); the arrow keys move in it and Escape closes it |
-| Add Host, Edit Host | The [host fields](hosts.md). Stored secrets are never shown: the form keeps, changes or removes them. Scan Host Keys lists the offered fingerprints to compare and trust. Test Connection signs in once with the form as it is, saved or not |
+| Hosts | Search by name, address or user. Filter by connection state. Each row has a switch, and selecting it opens details in a dialog or a side pane in wider windows. Details contains Edit, Test Connection, Retry when applicable, and Remove with confirmation. |
+| Add Host, Edit Host | Add walks through Connection, Verify Host and Sign In. Editing opens the settings together in a dialog. Scan and compare host-key fingerprints before trusting keys. You can save unverified hosts disconnected. Test Connection requires a trusted key and closes its test connection when done. |
 | Keys | Generate (shows the public key for `authorized_keys`), Import File, a resident key on a [security key](security-keys.md), a PKCS#11 token key, Remove (asked twice). Manage Keys in the host form opens it in place of the form, which keeps what was typed |
 | Settings | Control path, When Locked, Lock After Idle, [quick secret](quick-secrets.md) shortcuts and clipboard time, Start at Login, Keys, [Security Keys](security-keys.md), Change, Remove or Set Password, Recovery Key (shown once, when made), Rotate Store Key, Export Store, Open Another Store |
 | Quick secret picker | A second, borderless window the pick shortcut opens ([quick secrets](quick-secrets.md)) |
 
-While a host's sign-in waits for its security key, every screen starts with that request: a touch or the PIN, and Cancel. The tray brings the window up for it.
+While a host's sign-in waits for its security key, the request appears in the active host dialog or at the top of the workspace. It can ask which key to use, request a touch or PIN, or be cancelled. The tray brings the window up for it.
 
 The window reads the store's state and every host's status once a second while it is open, and at once after each action.
 
