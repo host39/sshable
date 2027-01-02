@@ -45,7 +45,7 @@ impl FidoError {
     }
 
     /// The meaning of a CTAP2 status byte other than success.
-    pub(super) fn status(status: u8) -> Self {
+    pub(super) fn status(status: u8, operation: &str) -> Self {
         match status {
             0x19 => Self::Registered,
             0x27 => Self::Denied,
@@ -58,7 +58,7 @@ impl FidoError {
             0x35 => Self::NoPin,
             // The key wants a PIN, or its fingerprint reader gave up and falls back to the PIN.
             0x36 | 0x3c | 0x3f => Self::PinNeeded,
-            status => Self::Protocol(format!("error 0x{status:02x}")),
+            status => Self::Protocol(format!("error 0x{status:02x} while {operation}")),
         }
     }
 
