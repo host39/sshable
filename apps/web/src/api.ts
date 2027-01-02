@@ -172,7 +172,16 @@ export type RotationView = {
   recoveryKey: string | null;
 };
 
-export type CredentialChange = "addPassword" | "enrollKey" | "makeRecoveryKey" | "registerProvider";
+export type HostKeyScope = Pick<HostForm, "address" | "port" | "user" | "hostKeys"> & {
+  id: string;
+};
+
+export type CredentialChange =
+  | "addPassword"
+  | "enrollKey"
+  | "makeRecoveryKey"
+  | "registerProvider"
+  | { trustHostKeys: HostKeyScope };
 
 export const api = {
   status: () => invoke<Status>("status"),

@@ -4,6 +4,7 @@
 //! OpenSSH expands the pattern, never SSHable: `ssh -G` with the same options as the master gives
 //! the exact path a terminal `ssh` computes, `%C` included.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, DirBuilder};
 use std::io;
@@ -18,9 +19,9 @@ use std::time::{Duration, Instant};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
 use serde::{Deserialize, Serialize};
 
-/// The tokens a pattern may use: OpenSSH's connection hash, remote host, port and user, local
-/// user, original host name, and a literal `%`.
-const TOKENS: [char; 7] = ['C', 'h', 'p', 'r', 'u', 'n', '%'];
+/// ControlPath tokens supported by the minimum OpenSSH client.
+const TOKENS: &str = "CdhikLlnpru%";
+const SOCKET_DIRECTORY: &str = "~/.ssh/sockets";
 
 /// `sun_path` holds this many bytes, the closing NUL included.
 #[cfg(target_os = "macos")]
@@ -57,19 +58,32 @@ pub enum ControlError {
     Unsafe(PathBuf),
     /// Something other than a socket sits at the socket path.
     Occupied(PathBuf),
+    TooLong(PathBuf),
+    Collision {
+        path: PathBuf,
+        first: String,
+        second: String,
+    },
     Io(io::Error),
 }
 
 impl ControlPath {
     pub const DEFAULT: &str = "~/.ssh/sockets/%C";
 
-    /// Accepts an absolute or `~/` pattern that uses only the supported tokens and tells hosts
-    /// apart (`%C`, or the host, port and user).
+    /// Accepts a socket pattern. A filename by itself uses the standard socket directory.
     pub fn new(pattern: impl Into<String>) -> Result<Self, ControlError> {
-        let pattern = pattern.into();
+        let mut pattern = pattern.into();
         if !(pattern.starts_with('/') || pattern.starts_with("~/")) {
+            if pattern.contains('/') || pattern.starts_with('~') {
+                return Err(ControlError::Pattern(
+                    "Use an absolute path, a path starting with ~/, or just a filename such as %h.socket.",
+                ));
+            }
+            pattern = format!("{SOCKET_DIRECTORY}/{pattern}");
+        }
+        if pattern.ends_with('/') {
             return Err(ControlError::Pattern(
-                "The control path must start with / or ~/.",
+                "The control path needs a socket filename.",
             ));
         }
         if pattern.chars().any(|c| {
@@ -79,24 +93,25 @@ impl ControlPath {
                 "The control path cannot contain spaces, quotes, backslashes, # or $.",
             ));
         }
-        let mut used = Vec::new();
+        let mut identifies_connection = false;
         let mut chars = pattern.chars();
         while let Some(c) = chars.next() {
             if c == '%' {
                 match chars.next() {
-                    Some(token) if TOKENS.contains(&token) => used.push(token),
+                    Some(token) if TOKENS.contains(token) => {
+                        identifies_connection |= "Chknpr".contains(token);
+                    }
                     _ => {
                         return Err(ControlError::Pattern(
-                            "The control path can use only %C, %h, %p, %r, %u, %n and %%.",
+                            "Use only the OpenSSH ControlPath tokens %C, %d, %h, %i, %k, %L, %l, %n, %p, %r, %u and %%.",
                         ));
                     }
                 }
             }
         }
-        let host = used.contains(&'h') || used.contains(&'n');
-        if !(used.contains(&'C') || (host && used.contains(&'p') && used.contains(&'r'))) {
+        if !identifies_connection {
             return Err(ControlError::Pattern(
-                "The control path must contain %C, or the host, %p and %r, so each host gets its own socket.",
+                "Include a connection token such as %h, %p, %r or %C in the control path.",
             ));
         }
         Ok(Self(pattern))
@@ -124,11 +139,33 @@ impl ControlPath {
                 String::from_utf8_lossy(&output.stderr).trim().to_owned(),
             ));
         }
-        String::from_utf8_lossy(&output.stdout)
+        let path = String::from_utf8_lossy(&output.stdout)
             .lines()
             .find_map(|line| line.strip_prefix("controlpath "))
             .map(PathBuf::from)
-            .ok_or_else(|| ControlError::Ssh("ssh -G printed no controlpath".to_owned()))
+            .ok_or_else(|| ControlError::Ssh("ssh -G printed no controlpath".to_owned()))?;
+        if too_long(&path) {
+            return Err(ControlError::TooLong(path));
+        }
+        Ok(path)
+    }
+
+    pub(crate) fn check_targets(
+        &self,
+        targets: impl IntoIterator<Item = (String, Target)>,
+    ) -> Result<(), ControlError> {
+        let mut paths = HashMap::new();
+        for (name, target) in targets {
+            let path = self.socket(&target)?;
+            if let Some(first) = paths.insert(socket_identity(&path), name.clone()) {
+                return Err(ControlError::Collision {
+                    path,
+                    first,
+                    second: name,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Whether a master answers on the target's socket (`ssh -O check`).
@@ -149,12 +186,6 @@ impl ControlPath {
         let path = self.socket(target)?;
         if let Some(directory) = path.parent() {
             secure(directory)?;
-        }
-        if too_long(&path) {
-            tracing::warn!(
-                bytes = path.as_os_str().len(),
-                "native.control.path.too-long"
-            );
         }
         self.clear(target, &path)?;
         Ok(path)
@@ -252,6 +283,8 @@ impl ControlError {
             Self::Ssh(_) => "ssh",
             Self::Unsafe(_) => "unsafe",
             Self::Occupied(_) => "occupied",
+            Self::TooLong(_) => "too-long",
+            Self::Collision { .. } => "collision",
             Self::Io(_) => "io",
         }
     }
@@ -274,12 +307,36 @@ impl fmt::Display for ControlError {
                 "{} exists and is not a socket. Move it away or choose another control path.",
                 path.display()
             ),
+            Self::TooLong(path) => write!(
+                formatter,
+                "The expanded control path {} is too long. Use a shorter folder or filename.",
+                path.display(),
+            ),
+            Self::Collision {
+                path,
+                first,
+                second,
+            } => write!(
+                formatter,
+                "{} and {} use the same control socket ({}). Add %p or %r, or use %C.",
+                first,
+                second,
+                path.display(),
+            ),
             Self::Io(error) => error.fmt(formatter),
         }
     }
 }
 
 impl std::error::Error for ControlError {}
+
+/// Compares socket names through equivalent paths without following the socket itself.
+pub(crate) fn socket_identity(path: &Path) -> PathBuf {
+    path.parent()
+        .and_then(|directory| fs::canonicalize(directory).ok())
+        .zip(path.file_name())
+        .map_or_else(|| path.to_owned(), |(parent, name)| parent.join(name))
+}
 
 /// Whether the master's temporary listening name would not fit a Unix socket address.
 pub fn too_long(path: &Path) -> bool {
@@ -393,6 +450,10 @@ mod tests {
             "/run/user/1000/ssh-%C",
             "~/.ssh/cm/%r@%h:%p",
             "~/s/%u-%n-%p-%r-%%",
+            "~/.ssh/sockets/%h-%p",
+            "%h.socket",
+            "%p.socket",
+            "%r.socket",
         ] {
             assert!(ControlPath::new(pattern).is_ok(), "{pattern}");
         }
@@ -406,12 +467,12 @@ mod tests {
             "sockets/%C",
             "~other/%C",
             "~/.ssh/sockets/%C extra",
-            "~/.ssh/sockets/%d/%C",
+            "~/.ssh/sockets/%X/%C",
             "~/.ssh/sockets/%",
             "~/.ssh/${HOME}/%C",
             "~/.ssh/\"%C\"",
             "~/.ssh/sockets/master",
-            "~/.ssh/sockets/%h-%p",
+            "~/.ssh/sockets/%h/",
         ] {
             assert!(ControlPath::new(pattern).is_err(), "{pattern:?}");
         }
@@ -463,12 +524,62 @@ mod tests {
     }
 
     #[test]
+    fn short_names_expand_and_detect_collisions_between_targets() {
+        let control = ControlPath::new("%h.socket").expect("short pattern");
+        assert_eq!(control.pattern(), "~/.ssh/sockets/%h.socket");
+        assert!(
+            control
+                .socket(&target())
+                .expect("expanded")
+                .ends_with("example.org.socket")
+        );
+        assert!(matches!(
+            control.check_targets([
+                ("First".to_owned(), target()),
+                (
+                    "Second".to_owned(),
+                    Target {
+                        port: 22,
+                        user: "bob".to_owned(),
+                        ..target()
+                    }
+                ),
+            ]),
+            Err(ControlError::Collision { .. })
+        ));
+        let unique = ControlPath::new("%h-%r-%p-%%.socket").expect("pattern");
+        unique
+            .check_targets([
+                ("First".to_owned(), target()),
+                (
+                    "Second".to_owned(),
+                    Target {
+                        port: 22,
+                        user: "bob".to_owned(),
+                        ..target()
+                    },
+                ),
+            ])
+            .expect("distinct sockets");
+    }
+
+    #[test]
     fn flags_paths_too_long_for_a_socket() {
         assert!(!too_long(Path::new(
             "/home/alice/.ssh/sockets/0123456789abcdef0123456789abcdef01234567"
         )));
         assert!(too_long(
             &Path::new("/").join("d".repeat(SUN_PATH - LISTEN_SUFFIX))
+        ));
+    }
+
+    #[test]
+    fn rejects_a_path_with_no_room_for_the_listen_suffix() {
+        let control = ControlPath::new(format!("/tmp/{}/%h.socket", "d".repeat(SUN_PATH)))
+            .expect("valid pattern");
+        assert!(matches!(
+            control.socket(&target()),
+            Err(ControlError::TooLong(_))
         ));
     }
 

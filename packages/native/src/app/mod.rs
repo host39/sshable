@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 use crate::app::authorization::{CredentialChange, CredentialGrant};
 use crate::clipboard::{Board, Clipboard};
 use crate::connect::{ConnectError, Connections, Login, State};
-use crate::control::ControlPath;
+use crate::control::{ControlPath, Target as SocketTarget};
 use crate::fido::{FidoError, Finder, KeyChoice, RP_ID, Resident, SecurityKeys, StoreKey, setup};
 use crate::scan::scan;
 use crate::settings::{Settings, Shortcuts, WhileLocked};
@@ -594,9 +594,9 @@ impl App {
         form: HostForm,
         store_password: Option<&str>,
     ) -> Result<(), Failure> {
-        let input = form.input();
         let mut store = self.unlocked()?;
-        let edit = store.edit_host_with_password(id, &input, store_password)?;
+        let proof = self.host_key_proof(&store, Some(id), &form, store_password)?;
+        let edit = store.edit_host_confirmed(id, &form.input(), proof)?;
         match edit {
             HostEdit::Reconnect => self.connections.replace_host(id),
             HostEdit::Retry => self.connections.check_host(id),
@@ -655,9 +655,9 @@ impl App {
         store_password: Option<&str>,
     ) -> Result<(), Failure> {
         self.connections.test_from(|| {
-            let input = form.input();
             let store = self.unlocked()?;
-            let host = store.draft_host(id, &input, store_password)?;
+            let proof = self.host_key_proof(&store, id, &form, store_password)?;
+            let host = store.draft_host(id, &form.input(), proof)?;
             Ok(Login::new(&host, &store.body()?.keys)?)
         })
     }
@@ -732,6 +732,27 @@ impl App {
     /// at once.
     pub fn save_settings(&self, form: SettingsForm) -> Result<(), Failure> {
         let control = ControlPath::new(form.control_path).map_err(ConnectError::from)?;
+        if self.settings().control_path != control {
+            let hosts = {
+                let store = self.store();
+                match store.as_ref().filter(|store| !store.is_locked()) {
+                    Some(store) => store.hosts()?,
+                    None => Vec::new(),
+                }
+            };
+            control
+                .check_targets(hosts.into_iter().map(|host| {
+                    (
+                        host.name,
+                        SocketTarget {
+                            host: host.address,
+                            port: host.port,
+                            user: host.user,
+                        },
+                    )
+                }))
+                .map_err(ConnectError::from)?;
+        }
         if !Settings::CLIPBOARD_RANGE.contains(&form.clipboard_seconds) {
             return Err(Failure::message(
                 "Quick secrets stay on the clipboard for 5 to 600 seconds.",

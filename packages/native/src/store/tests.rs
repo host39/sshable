@@ -1001,7 +1001,7 @@ fn new_host_keys_require_authorization_to_reuse_saved_credentials() {
     };
 
     assert!(matches!(
-        store.draft_host(Some(&id), &updated, None),
+        store.draft_host(Some(&id), &updated, HostKeyProof::Password(None)),
         Err(StoreError::Invalid(_))
     ));
     assert!(matches!(
@@ -1009,23 +1009,23 @@ fn new_host_keys_require_authorization_to_reuse_saved_credentials() {
         Err(StoreError::Invalid(_))
     ));
     assert!(matches!(
-        store.draft_host(Some(&id), &updated, Some(OTHER)),
+        store.draft_host(Some(&id), &updated, HostKeyProof::Password(Some(OTHER))),
         Err(StoreError::WrongPassword)
     ));
     assert!(matches!(
-        store.edit_host_with_password(&id, &updated, Some(OTHER)),
+        store.edit_host_confirmed(&id, &updated, HostKeyProof::Password(Some(OTHER))),
         Err(StoreError::WrongPassword)
     ));
     assert_eq!(
         store
-            .draft_host(Some(&id), &updated, Some(PASSWORD))
+            .draft_host(Some(&id), &updated, HostKeyProof::Password(Some(PASSWORD)))
             .expect("authorized draft")
             .password
             .as_deref(),
         Some("host password")
     );
     store
-        .edit_host_with_password(&id, &updated, Some(PASSWORD))
+        .edit_host_confirmed(&id, &updated, HostKeyProof::Password(Some(PASSWORD)))
         .expect("authorized save");
 
     let moved = HostInput {
@@ -1187,7 +1187,7 @@ fn only_connection_identity_changes_require_replacing_the_live_master() {
         ..form
     };
     assert!(matches!(
-        store.edit_host_with_password(&id, &renamed, None),
+        store.edit_host_confirmed(&id, &renamed, HostKeyProof::Password(None)),
         Ok(HostEdit::Unchanged)
     ));
     let new_password = HostInput {
@@ -1195,7 +1195,7 @@ fn only_connection_identity_changes_require_replacing_the_live_master() {
         ..renamed
     };
     assert!(matches!(
-        store.edit_host_with_password(&id, &new_password, None),
+        store.edit_host_confirmed(&id, &new_password, HostKeyProof::Password(None)),
         Ok(HostEdit::Retry)
     ));
     let removed = HostInput {
@@ -1203,7 +1203,7 @@ fn only_connection_identity_changes_require_replacing_the_live_master() {
         ..new_password
     };
     assert!(matches!(
-        store.edit_host_with_password(&id, &removed, None),
+        store.edit_host_confirmed(&id, &removed, HostKeyProof::Password(None)),
         Ok(HostEdit::Reconnect)
     ));
 }
